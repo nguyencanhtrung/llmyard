@@ -61,6 +61,7 @@ Real-world workspaces often span unrelated domains (for example, `connectivity`,
 │   └── ...                     # Composable domain modules (frontend.md, readme.md, etc.)
 ├── steering/                   # Governance & promotion workflows (loaded on demand, e.g. knowledge.md)
 ├── templates/                  # Optional shared brand, README, or document templates
+├── inbox/                      # Optional (v0.2+ when wikis are configured): shared intake before routing to a cluster wiki
 ├── skills/                     # 4 minimal built-in core skills: orient, checkpoint, handoff, adopt
 ├── skills.yaml                 # Pluggable Skill Packs (Git URL / tarball pinned by tag or commit)
 └── state/                      # 100% centralized AI memory (backed up in Yard's own private Git repo)
@@ -91,6 +92,10 @@ defaults:
   evidence:
     outside_git: true                       # store traces/screenshots/logs outside checkout
   labels: [bug, feat, refactor, docs, ops]  # shared issue/PR/MR label taxonomy
+  staleness:
+    in_progress_days: 7
+    awaiting_review_days: 3
+    planning_days: 14
 
 wikis:
   connectivity: /path/to/knowledge/connectivity
@@ -122,12 +127,24 @@ version: 1
 projects:
   - id: flight-control
     path: ../flight-control
-    cluster: robotics
+    cluster: robotics                       # single cluster, or use `clusters: [robotics, connectivity]`
     kind: app
+    role: development                       # development | task-worktree | standalone-ci | integration-pin
+    legacy_paths:                           # historical paths preserved for session/retro resolution
+      - ../legacy/flight-control
+    review:
+      host: gitlab                          # github | gitlab
+      reviewer: review-code
+      code_areas: docs/code-areas.yaml
+    checks:
+      - when: "before local CI run"
+        run: "use a standalone clone (not a worktree) with dependencies initialized"
+      - when: "merge"
+        run: "CI pipeline green at exact head"
 
   - id: studio-web
     path: ../studio-web
-    cluster: apps
+    clusters: [apps]
     kind: app
     git:
       email: oss@example.com                # project-level commit identity override
@@ -188,10 +205,10 @@ Each adapter declares:
 | :--- | :--- |
 | `llmyard init [dir]` | Initialize a new Yard with minimal canonical layout and default provider adapters |
 | `llmyard attach <path>` / `detach <path>` | Non-destructively attach or detach a repository/worktree, and apply repo-local `git config --local user.email` (and `user.name` when set) from the resolved policy |
-| `llmyard resolve [<id> \| --path <dir>] --json` | Resolve project & Git worktree identity, returning `state_dir`, ordered `rules`, `coding_standards` paths, merged `git` policy (`email`, `worktree_template`, `secret_scan`), `labels`, and `wiki` (`primary` + `siblings`) |
+| `llmyard resolve [<id> \| --path <dir>] --json` | Resolve project & Git worktree identity, returning `state_dir`, `clusters`, `role`, `legacy_paths`, ordered `rules`, `coding_standards` paths, merged `git` policy (`email`, `worktree_template`, `secret_scan`), `labels`, `checks`, `review`, and `wiki` (`primary` + `siblings`) |
 | `llmyard sync` | Project canonical rules, core skills, `wiki-siblings:`, and `skills.yaml` packs to enabled providers |
-| `llmyard doctor [--json]` | Read-only mechanical health check: schema validation, broken links, line ceilings (`OWNER.md`, `CONTEXT.md`), stale items, bridge drift, local `git config --local user.email` vs resolved policy, worktree placement, `CODING_STANDARDS.md`/`steering/` references, and wiki index presence |
-| `llmyard sessions <list\|digest> <project> --json` | Query sessions via `llmtop --json` (or minimal transcript fallback) |
+| `llmyard doctor [--baseline <file>] [--json]` | Read-only mechanical health check: schema validation, broken links, line ceilings (`OWNER.md`, `CONTEXT.md`), staleness thresholds, bridge drift, local `git config --local user.email` vs resolved policy, worktree placement, `CODING_STANDARDS.md`/`steering/` references, wiki index presence, and baseline-aware reporting (*new* vs *known* findings) |
+| `llmyard sessions <list\|digest\|retro-map> [<project> \| --cluster <name>] --json` | Query sessions via `llmtop --json` (or minimal fallback), extract compaction-safe `digest` (verbatim user inputs + compaction summaries), or export `retro-map` (clusters, projects, and `legacy_paths`) |
 | `llmyard mcp` *(v0.2+)* | Expose the same core over MCP via lazy `import()` without affecting CLI cold-start |
 
 ---
@@ -200,6 +217,8 @@ Each adapter declares:
 
 - **Loose coupling via CLI:** When `llmtop` is available in `PATH`, `llmyard sessions` invokes `llmtop ... --json` as a subprocess (checking version compatibility). `llmyard` **never** imports `llmtop`'s internal `./src/*` modules.
 - **Minimal fallback:** When `llmtop` is not installed, `llmyard` falls back to listing transcript files by `cwd` and `mtime` using provider adapter metadata—and prompts the user to install `llmtop` for FTS5 search, cost analytics, and deleted-worktree recovery. It intentionally avoids building a second token/cost parser.
+- **Compaction-safe `digest` contract:** `llmyard sessions digest` extracts every prior compaction summary plus **verbatim user inputs** across all input channels (typed messages, attachments, queued messages sent mid-run, and prompt answers) so `checkpoint`, `handoff`, and `/retro` never lose user corrections after context compaction.
+- **`retro-map` export:** `llmyard sessions retro-map --json` emits a cluster/project mapping combining current checkouts and `legacy_paths` so `/retro` and `llmtop` can trace cross-project history even after repositories are moved or renamed.
 
 ---
 
@@ -234,6 +253,6 @@ Each adapter declares:
 
 ## 9. Delivery Roadmap
 
-1. **v0.1 (MVP Core):** Yard layout specification, JSON Schemas, golden fixtures, CLI core (`init`, `attach`, `detach`, `resolve`, `sync`, `doctor`), and built-in adapters (`claude`, `codex`, `antigravity`).
-2. **v0.2 (Ecosystem & Dogfooding):** `llmtop` session adapter, `skills.yaml` pack sync, 4 core skills (`orient`, `checkpoint`, `handoff`, `adopt`), and dogfooding on a real multi-project studio hub.
+1. **v0.1 (MVP Core):** Yard layout specification, JSON Schemas, golden fixtures, CLI core (`init`, `attach`, `detach`, `resolve`, `sync`, baseline-aware `doctor`), multi-cluster/role/`legacy_paths`/conditional `checks` & `review` support, and built-in adapters (`claude`, `codex`, `antigravity`).
+2. **v0.2 (Ecosystem & Dogfooding):** `llmtop` session adapter, compaction-safe `digest` + `retro-map`, optional shared `inbox/`, `skills.yaml` pack sync, 4 core skills (`orient`, `checkpoint`, `handoff`, `adopt`), and dogfooding on a real multi-project studio hub.
 3. **v0.3+ (Extensibility):** `llmyard mcp` (lazy import) and community provider adapters (`cursor`, `opencode`, `copilot`, etc.).
