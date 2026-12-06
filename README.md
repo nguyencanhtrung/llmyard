@@ -2,21 +2,19 @@
 
 **File-first, multi-project AI coding harness for Claude Code, Codex, Antigravity, and any Markdown-aware coding agent.**
 
-> **Status:** Architecture Blueprint complete — `v0.1` implementation starting soon.
-> Companion to [`llmtop`](https://github.com/nguyencanhtrung/llmtop) (`llmtop` observes usage & transcripts; `llmyard` orchestrates rules, memory, and workflows).
+> **Status:** Lean `v0.1` Architecture finalized — implementation starting soon.
+> Companion to [`llmtop`](https://github.com/nguyencanhtrung/llmtop) (`llmtop` observes usage & transcripts; `llmyard` orchestrates rules, state, and project routing).
 
 ## Why `llmyard`?
 
-- **Multi-project Yard:** Manage rules, project registry, and centralized cross-session state across many repositories and Git worktrees from one place.
-- **Multi-provider by design:** Write rules and core skills once; project them to any provider (`claude`, `codex`, `antigravity`, or custom YAML adapters) via `llmyard sync`.
-- **Clean code repositories:** All AI state (`CONTEXT.md`, `JOURNAL.md`, `HANDOFF.md`, `memory/`) lives in the Yard—never polluting target repos or breaking worktrees.
-- **Multi-vault & Cluster isolation:** Group projects into `clusters` and wire named knowledge vaults (`primary` + read-only `siblings`) without cross-domain context noise.
-- **Pluggable Skill Packs:** Bring your own community workflows (such as `/grill-me`, `/retro`, `/to-tickets`, `llm-wiki`) via `skills.yaml`.
-- **Non-destructive attach/detach:** Safely attach existing repositories with a delimited managed block and gitignored local bridge—zero lock-in.
+- **Multi-project Yard:** One central `yard.yaml` (`$LLMYARD_HOME`, default `~/.llmyard`) routes rules, Git identity, state, and domain wikis across repositories and Git worktrees.
+- **Clean code repositories:** All AI state (`CONTEXT.md`, `JOURNAL.md`, `HANDOFF.md`, `memory/`) lives in `<yard>/state/<project-id>/`—never polluting target repos or breaking worktrees.
+- **Cluster isolation:** Group projects by domain (`clusters`) so each repository receives only its relevant rules and `wiki` path.
+- **Non-destructive attach/detach:** Inserts a small, path-free managed block (`<!-- llmyard:start/end -->`) that works across every worktree via `llmyard resolve --path .`—zero lock-in.
 
 ## Documentation
 
-- [Architecture Blueprint (v0.1)](docs/ARCHITECTURE.md) — Core invariants, Yard layout, multi-vault clusters, CLI surface, tech stack ADR, and roadmap.
+- [Architecture (v0.1)](docs/ARCHITECTURE.md) — Core invariants, Yard layout, `yard.yaml` schema, 5-command CLI surface, and tech stack.
 
 ## License
 
