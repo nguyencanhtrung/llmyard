@@ -42,6 +42,7 @@
     "build": "tsc",
     "check": "tsc --noEmit",
     "prepack": "npm run build",
+    "prepublishOnly": "npm run check && npm test",
     "test": "npm run build && node --test \"test/*.test.mjs\""
   },
   "dependencies": {

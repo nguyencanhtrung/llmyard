@@ -1,44 +1,77 @@
-# llmyard
+<div align="center">
 
-**File-first, multi-project AI coding harness for Claude Code, Codex, Antigravity, and any Markdown-aware coding agent.**
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/nguyencanhtrung/llmyard/main/docs/assets/llmyard-brand/svg/llmyard-lockup-reversed.svg">
+  <img alt="llmyard" src="https://raw.githubusercontent.com/nguyencanhtrung/llmyard/main/docs/assets/llmyard-brand/svg/llmyard-lockup.svg" width="320">
+</picture>
 
-> **Status:** `v0.2.0` CLI (`Node.js ^22.18.0 || >=24.0.0`) — cross-provider context sharing & crash recovery.
-> Part of a clean, UNIX-style companion trio: **`llmyard`** (rules, state & routing) · [`llmtop`](https://github.com/nguyencanhtrung/llmtop) (usage & transcript queries) · **Worktrunk (`wt`)** (fast Git worktrees).
+**File-first, multi-project AI coding harness for Claude Code, Codex and Antigravity**
+
+[Quickstart](#quickstart) · [How it works](#how-it-works) · [CLI](#cli) · [Hooks & Sandbox](#hooks-sandbox--scope) · [Architecture](docs/ARCHITECTURE.md)
+
+[![Node.js](https://img.shields.io/badge/node-22.18%2B%20%7C%2024%2B-blue)](https://github.com/nguyencanhtrung/llmyard/blob/main/package.json)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-blue)](#quickstart)
+[![License](https://img.shields.io/badge/license-MIT-blue)](https://github.com/nguyencanhtrung/llmyard/blob/main/LICENSE)
+
+</div>
 
 ## Why `llmyard`?
 
-- **Multi-project Yard:** One central `yard.yaml` (`$LLMYARD_HOME`, default `~/.llmyard`) routes rules, Git identity, state, and domain wikis across repositories and Git worktrees.
-- **Clean code repositories:** All AI state (`OWNER.md`, `CONTEXT.md`, `branches/<branch-key>.md`) lives in `<yard>/`—never polluting target repos or breaking worktrees.
-- **Crash recovery & cross-provider handoff:** `llmyard resume --path .` assembles project rules, `OWNER.md`, `CONTEXT.md`, branch handoff, Git worktree state, and `llmtop` session tail with fail-closed Gitleaks redaction.
-- **Cluster isolation:** Group projects by domain (`clusters`) so each repository receives only its relevant rules and `wiki` path.
-- **Non-destructive attach/detach:** Inserts a small, path-free managed block (`<!-- llmyard:start/end -->`) that works across every worktree via `llmyard resume --path .`—zero lock-in.
+- **Multi-project Yard.** One central `yard.yaml` (`$LLMYARD_HOME`, default `~/.llmyard`) routes rules, Git identity, state, and domain wikis across repositories and Git worktrees.
+- **Clean code repositories.** All AI state (`OWNER.md`, `CONTEXT.md`, `branches/<branch-key>.md`) lives in `<yard>/`—never polluting target repos or breaking worktrees.
+- **Crash recovery & cross-provider handoff.** `llmyard resume --path .` assembles project rules, `OWNER.md`, `CONTEXT.md`, branch handoff, Git worktree state, and `llmtop` session tail with fail-closed Gitleaks redaction.
+- **Cluster isolation.** Group projects by domain (`clusters`) so each repository receives only its relevant rules and `wiki` path.
+- **Non-destructive attach/detach.** Inserts a small, path-free managed block (`<!-- llmyard:start/end -->`) that works across every worktree via `llmyard resume --path .`—zero lock-in.
 
 ## Quickstart
 
+Requires **Node.js `^22.18.0 || >=24.0.0`** and **`git`**.
+
 ```bash
-# 1. Initialize your Yard (defaults to ~/.llmyard or $LLMYARD_HOME)
-# Copies 5 starter rules into <yard>/rules/; only base.md is active until listed in a cluster/project `rules:`
+npm install -g llmyard
+llmyard init
+llmyard attach /path/to/my-app --rule git-workflow --rule evidence --rule verification
+```
+
+Or try without installing globally:
+
+```bash
+npx llmyard doctor
+```
+
+## How it works
+
+1. **Central Yard (`~/.llmyard`):** Stores `yard.yaml` (config + project registry), `OWNER.md` (optional cross-project user preferences), `rules/` (`base.md` + optional domain rules), and `state/<project-id>/`.
+2. **Scope-split state:**
+   - `state/<id>/CONTEXT.md` — durable project-wide facts (`<=150` lines).
+   - `state/<id>/branches/<branch-key>.md` — active branch handoff (`<=120` lines), isolated per branch/worktree so parallel worktrees never clobber each other.
+3. **Recovery-on-Resume:** When switching providers (Claude Code ↔ Codex ↔ Antigravity) or recovering from quota/crash/compaction, `llmyard resume --path .` aggregates Yard state, Git worktree status, and the latest [`llmtop`](https://github.com/nguyencanhtrung/llmtop) session tail into a bounded packet, redacted fail-closed via `gitleaks stdin --redact`.
+
+## CLI
+
+```bash
+# Initialize your Yard (defaults to ~/.llmyard or $LLMYARD_HOME)
 llmyard init
 
-# 2. Attach a repository (from its main checkout)
+# Attach a repository from its main checkout
 llmyard attach ../my-app --rule git-workflow --rule evidence --rule verification
 
-# 3. Resume context & crash-recovery state from any checkout or Git worktree
+# Assemble context & crash-recovery packet from any checkout or Git worktree
 llmyard resume --path . [--brief] [--diff] [--json]
 
-# 4. Resolve rules, state_dir, branch, handoff, owner_file, wiki, and email
+# Resolve rules, state_dir, branch, handoff, owner_file, wiki, and email
 llmyard resolve --path .
 
-# 5. Clean up orphaned branch handoffs (dry-run by default; pass --apply to delete)
+# Clean up orphaned branch handoffs (dry-run by default; pass --apply to delete)
 llmyard prune [--older-than 7d] [--apply]
 
-# 6. List configured clusters, available rules, and attached projects
+# List configured clusters, available rules, and attached projects
 llmyard list
 
-# 7. Run mechanical health checks across the Yard
+# Run mechanical health checks across the Yard and host tools
 llmyard doctor
 
-# 8. Detach cleanly when needed (preserves state/<id>/)
+# Detach cleanly when needed (preserves state/<id>/)
 llmyard detach my-app
 ```
 
@@ -51,29 +84,44 @@ llmyard detach my-app
       "SessionStart": [
         {
           "matcher": "startup|resume|compact",
-          "hooks": [{ "type": "command", "command": "llmyard resume --path . --brief" }]
+          "hooks": [{ "type": "command", "command": "llmyard resume --path \"${CLAUDE_PROJECT_DIR:-.}\" --brief" }]
         }
       ]
     }
   }
   ```
-- **Sandbox writable roots:** Grant write access to `~/.llmyard/state` in Codex (`sandbox_workspace_write.writable_roots = ["~/.llmyard/state"]` in `~/.codex/config.toml`) or Claude Code (`permissions.additionalDirectories`).
+- **Antigravity `SessionStart` hook (`~/.gemini/config/hooks.json`):**
+  Wrap `llmyard resume --path "$cwd" --brief` in a small script that reads the hook JSON from `stdin` (`cwd` / `workspacePaths[0]`) and emits `{"injectSteps":[{"systemMessage":{"systemMessage": ...}}]}` (or `{}` on error), then register it:
+  ```json
+  {
+    "llmyard": {
+      "SessionStart": [
+        {
+          "type": "command",
+          "command": "node ~/.gemini/config/hooks/llmyard-resume.mjs",
+          "timeout": 10
+        }
+      ]
+    }
+  }
+  ```
+- **Sandbox writable roots:** Grant write access to `~/.llmyard/state` in Codex (`sandbox_workspace_write.writable_roots = ["~/.llmyard/state"]` in `~/.codex/config.toml`) and Claude Code (`permissions.additionalDirectories`).
 - **Single-machine vs multi-machine:** `llmyard` is designed for single-machine local-first workflows (`~/.llmyard`, local `git`, local `llmtop`). Multi-machine sharing requires syncing `<yard>/` (excluding secrets) or committing durable facts to the repository.
 
-## Requirements & Recommended Tools
+## Companion Tools
 
 Run `llmyard doctor` on a fresh machine to see which tools are installed and what is missing:
 
 - **Required:** **Node.js `^22.18.0 || >=24.0.0`** and **`git`**.
 - **Recommended CLIs:**
-  - **`gitleaks`** — required if you keep the mandatory secret-scan gate in starter `rules/base.md`.
-  - **[`llmtop`](https://github.com/nguyencanhtrung/llmtop)** (`npm i -g llmtop`) — session history, token usage, and raw transcript lookup (`llmtop usage --project <id> --by session --json`, `llmtop show SESSION:LINE`).
+  - **`gitleaks`** — used for fail-closed redaction in `llmyard resume` and the secret-scan gate in starter `rules/base.md`.
+  - **[`llmtop`](https://github.com/nguyencanhtrung/llmtop)** (`npm i -g llmtop`) — usage analytics and `llmtop sessions --cwd <path> --limit 1 --tail --json` for crash-recovery transcript tails.
   - **Worktrunk (`wt`)** — fast Git worktree creation, switching, and cleanup (`llmyard resolve --path .` works automatically inside any `wt` worktree).
-- **Optional agent skills:** `pr` (used by starter `git-workflow.md`; rules fall back when absent). Also useful: `retro`, `grill-me`, `asd-ste100`, and `llm-wiki`.
+- **Optional agent skills:** `pr`, `retro`, `grill-me`, `asd-ste100`, and `llm-wiki`.
 
 ## Documentation
 
-- [Architecture (v0.1)](docs/ARCHITECTURE.md) — Core invariants, Yard layout, `yard.yaml` schema, CLI surface, and tech stack.
+- [Architecture (v0.2)](docs/ARCHITECTURE.md) — Core invariants, Yard layout, `yard.yaml` schema, CLI surface, and tech stack.
 
 ## License
 

@@ -1,0 +1,52 @@
+{
+  "name": "llmyard",
+  "direction": "A \u2014 junction y",
+  "family": "llmtop (donut o) \u00b7 llmyard (junction y): Roboto Mono wordmark, 'llm' 400 + tool name 700, one letter replaced by a symbol, monochrome tile",
+  "fonts": {
+    "wordmark": "Roboto Mono",
+    "weights": {
+      "llm": 400,
+      "yard": 700
+    },
+    "letterSpacingEm": -0.03,
+    "ui": "Montserrat"
+  },
+  "colors": {
+    "ink": "#1A1A1A",
+    "paper": "#F2F2F2",
+    "white": "#FFFFFF",
+    "black": "#000000",
+    "tileDark": "#1A1A1A",
+    "tileLight": "#F2F2F2",
+    "junctionOnDark": {
+      "trunk": "#FFFFFF",
+      "left": "#FFFFFF",
+      "mid": "#D8D8D8",
+      "right": "#888888"
+    },
+    "junctionOnLight": {
+      "trunk": "#1A1A1A",
+      "left": "#1A1A1A",
+      "mid": "#3F3F3F",
+      "right": "#7F7F7F"
+    }
+  },
+  "mark": {
+    "grid": 64,
+    "cornerRadius": 14,
+    "stroke": 5,
+    "stopRadius": 4.5,
+    "meaning": "one yard.yaml (trunk) routes rules, state and wiki to many repositories and worktrees (tracks)"
+  },
+  "favicon": {
+    "tracks": 2,
+    "stroke": 8,
+    "stopRadius": 7
+  },
+  "clearSpace": "0.25 \u00d7 mark height on every side",
+  "minSize": {
+    "mark": "32px (use favicon.svg below 32px)",
+    "wordmark": "90px wide",
+    "lockup": "130px wide"
+  }
+}
