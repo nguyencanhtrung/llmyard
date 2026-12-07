@@ -1,0 +1,53 @@
+{
+  "name": "llmyard",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "File-first, multi-project AI coding harness for Claude Code, Codex, Antigravity, and Markdown-aware coding agents.",
+  "author": "Trung Nguyen",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nguyencanhtrung/llmyard.git"
+  },
+  "homepage": "https://github.com/nguyencanhtrung/llmyard#readme",
+  "bugs": {
+    "url": "https://github.com/nguyencanhtrung/llmyard/issues"
+  },
+  "keywords": [
+    "ai-agent",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "harness",
+    "multi-project",
+    "cli",
+    "local-first"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": "^22.18.0 || >=24.0.0"
+  },
+  "bin": {
+    "llmyard": "./dist/cli.js"
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "check": "tsc --noEmit",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "yaml": "^2.7.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.2"
+  }
+}
