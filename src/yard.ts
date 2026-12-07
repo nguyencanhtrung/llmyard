@@ -1,14 +1,17 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Document, parseDocument } from "yaml";
-import { atomicWriteFile, canonicalPath, expandHome } from "./fs-utils.js";
+import { atomicWriteFile, canonicalPath, expandHome, resolveSymlinkTarget } from "./fs-utils.js";
 import {
   CLUSTER_KEYS,
   DEFAULT_PROVIDERS,
   PROJECT_KEYS,
   PROVIDER_ENTRYPOINTS,
+  SAFE_SLUG_RE,
   YARD_KEYS,
+  type ClusterConfig,
   type DoctorFinding,
+  type ParsedProject,
   type ProjectConfig,
   type ResolveResult,
   type YardConfig,
@@ -18,6 +21,12 @@ export interface LoadedYard {
   doc: Document;
   config: YardConfig;
   findings: DoctorFinding[];
+}
+
+export interface EntrypointTarget {
+  filename: string;
+  path: string;
+  targetKey: string;
 }
 
 function checkUnknownKeys(
@@ -38,9 +47,63 @@ function checkUnknownKeys(
   }
 }
 
-function asStringArray(val: unknown): string[] | undefined {
-  if (!Array.isArray(val)) return undefined;
-  return val.filter((v): v is string => typeof v === "string");
+function readOptionalString(
+  val: unknown,
+  field: string,
+  context: string,
+  findings: DoctorFinding[],
+): string | undefined {
+  if (val === undefined) return undefined;
+  if (typeof val !== "string") {
+    findings.push({
+      code: "invalid_type",
+      severity: "error",
+      message: `${context}.${field} must be a string`,
+      target: `${context}.${field}`,
+    });
+    return undefined;
+  }
+  return val;
+}
+
+function readOptionalStringArray(
+  val: unknown,
+  field: string,
+  context: string,
+  findings: DoctorFinding[],
+  validateSlug = false,
+): string[] | undefined {
+  if (val === undefined) return undefined;
+  if (!Array.isArray(val) || val.some((v) => typeof v !== "string")) {
+    findings.push({
+      code: "invalid_type",
+      severity: "error",
+      message: `${context}.${field} must be a list of strings`,
+      target: `${context}.${field}`,
+    });
+    return undefined;
+  }
+  const arr = val as string[];
+  if (validateSlug) {
+    for (const item of arr) {
+      if (!SAFE_SLUG_RE.test(item)) {
+        findings.push({
+          code: "invalid_slug",
+          severity: "error",
+          message: `Invalid slug "${item}" in ${context}.${field}`,
+          target: `${context}.${field}`,
+        });
+      }
+    }
+  }
+  return arr;
+}
+
+/** Validate a slug identifier (project id, cluster name, rule name). */
+export function assertValidSlug(value: string, label: string): void {
+  if (!SAFE_SLUG_RE.test(value)) {
+    throw new Error(`Invalid ${label} "${value}": must match ${SAFE_SLUG_RE.source}`);
+  }
 }
 
 /** Load and validate yard.yaml while preserving comments via Document API. */
@@ -80,94 +143,123 @@ export function loadYard(yardDir: string): LoadedYard {
     });
   }
 
-  const providers = asStringArray(root["providers"]);
-  if (root["providers"] !== undefined && !providers) {
-    findings.push({
-      code: "invalid_providers",
-      severity: "error",
-      message: "yard.yaml providers must be a list of strings",
-      target: yardFile,
-    });
-  }
-
-  const clustersObj =
-    root["clusters"] && typeof root["clusters"] === "object" && !Array.isArray(root["clusters"])
-      ? (root["clusters"] as Record<string, unknown>)
-      : undefined;
-
-  if (root["clusters"] !== undefined && !clustersObj) {
-    findings.push({
-      code: "invalid_clusters",
-      severity: "error",
-      message: "yard.yaml clusters must be a mapping",
-      target: yardFile,
-    });
-  }
-
-  if (clustersObj) {
-    for (const [name, value] of Object.entries(clustersObj)) {
-      if (!value || typeof value !== "object" || Array.isArray(value)) {
+  const providers = readOptionalStringArray(root["providers"], "providers", "yard.yaml", findings);
+  if (providers) {
+    for (const p of providers) {
+      if (!Object.hasOwn(PROVIDER_ENTRYPOINTS, p)) {
         findings.push({
-          code: "invalid_cluster",
+          code: "unknown_provider",
           severity: "error",
-          message: `Cluster "${name}" must be a mapping`,
-          target: `clusters.${name}`,
+          message: `Unknown provider "${p}" (supported: ${DEFAULT_PROVIDERS.join(", ")})`,
+          target: "yard.yaml",
+        });
+      }
+    }
+  }
+  const yardEmail = readOptionalString(root["email"], "email", "yard.yaml", findings);
+
+  const clusters: Record<string, ClusterConfig> | undefined =
+    root["clusters"] !== undefined ? Object.create(null) : undefined;
+  if (root["clusters"] !== undefined) {
+    if (!root["clusters"] || typeof root["clusters"] !== "object" || Array.isArray(root["clusters"])) {
+      findings.push({
+        code: "invalid_type",
+        severity: "error",
+        message: "yard.yaml.clusters must be a mapping",
+        target: "yard.yaml.clusters",
+      });
+    } else {
+      const clustersObj = root["clusters"] as Record<string, unknown>;
+      for (const [name, value] of Object.entries(clustersObj)) {
+        if (!SAFE_SLUG_RE.test(name)) {
+          findings.push({
+            code: "invalid_slug",
+            severity: "error",
+            message: `Invalid cluster name "${name}"`,
+            target: `clusters.${name}`,
+          });
+        }
+        if (!value || typeof value !== "object" || Array.isArray(value)) {
+          findings.push({
+            code: "invalid_type",
+            severity: "error",
+            message: `Cluster "${name}" must be a mapping`,
+            target: `clusters.${name}`,
+          });
+          continue;
+        }
+        const c = value as Record<string, unknown>;
+        checkUnknownKeys(c, CLUSTER_KEYS, `clusters.${name}`, findings);
+        clusters![name] = {
+          rules: readOptionalStringArray(c["rules"], "rules", `clusters.${name}`, findings, true),
+          wiki: readOptionalString(c["wiki"], "wiki", `clusters.${name}`, findings),
+          email: readOptionalString(c["email"], "email", `clusters.${name}`, findings),
+        };
+      }
+    }
+  }
+
+  const projects: ParsedProject[] = [];
+  if (root["projects"] !== undefined && !Array.isArray(root["projects"])) {
+    findings.push({
+      code: "invalid_type",
+      severity: "error",
+      message: "yard.yaml.projects must be a list",
+      target: "yard.yaml.projects",
+    });
+  } else if (Array.isArray(root["projects"])) {
+    const projectsRaw = root["projects"] as unknown[];
+    for (let i = 0; i < projectsRaw.length; i++) {
+      const item = projectsRaw[i];
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        findings.push({
+          code: "invalid_type",
+          severity: "error",
+          message: `Project entry at index ${i} must be a mapping`,
+          target: `projects[${i}]`,
         });
         continue;
       }
-      checkUnknownKeys(value as Record<string, unknown>, CLUSTER_KEYS, `clusters.${name}`, findings);
-    }
-  }
+      const p = item as Record<string, unknown>;
+      const label = typeof p["id"] === "string" ? `projects[${p["id"]}]` : `projects[${i}]`;
+      checkUnknownKeys(p, PROJECT_KEYS, label, findings);
 
-  const projectsRaw = Array.isArray(root["projects"]) ? root["projects"] : [];
-  if (root["projects"] !== undefined && !Array.isArray(root["projects"])) {
-    findings.push({
-      code: "invalid_projects",
-      severity: "error",
-      message: "yard.yaml projects must be a list",
-      target: yardFile,
-    });
-  }
+      if (typeof p["id"] !== "string" || typeof p["path"] !== "string") {
+        findings.push({
+          code: "missing_project_fields",
+          severity: "error",
+          message: `Project entry ${label} requires string "id" and "path"`,
+          target: label,
+        });
+        continue;
+      }
 
-  const projects: ProjectConfig[] = [];
-  for (let i = 0; i < projectsRaw.length; i++) {
-    const item = projectsRaw[i] as unknown;
-    if (!item || typeof item !== "object" || Array.isArray(item)) {
-      findings.push({
-        code: "invalid_project",
-        severity: "error",
-        message: `Project entry at index ${i} must be a mapping`,
-        target: `projects[${i}]`,
+      if (!SAFE_SLUG_RE.test(p["id"])) {
+        findings.push({
+          code: "invalid_slug",
+          severity: "error",
+          message: `Invalid project id "${p["id"]}"`,
+          target: label,
+        });
+      }
+
+      projects.push({
+        sourceIndex: i,
+        id: p["id"],
+        path: p["path"],
+        cluster: readOptionalString(p["cluster"], "cluster", label, findings),
+        rules: readOptionalStringArray(p["rules"], "rules", label, findings, true),
+        wiki: readOptionalString(p["wiki"], "wiki", label, findings),
+        email: readOptionalString(p["email"], "email", label, findings),
       });
-      continue;
     }
-    const p = item as Record<string, unknown>;
-    const label = typeof p["id"] === "string" ? `projects[${p["id"]}]` : `projects[${i}]`;
-    checkUnknownKeys(p, PROJECT_KEYS, label, findings);
-    if (typeof p["id"] !== "string" || typeof p["path"] !== "string") {
-      findings.push({
-        code: "missing_project_fields",
-        severity: "error",
-        message: `Project entry ${label} requires string "id" and "path"`,
-        target: label,
-      });
-      continue;
-    }
-    projects.push({
-      id: p["id"],
-      path: p["path"],
-      cluster: typeof p["cluster"] === "string" ? p["cluster"] : undefined,
-      rules: asStringArray(p["rules"]),
-      wiki: typeof p["wiki"] === "string" ? p["wiki"] : undefined,
-      email: typeof p["email"] === "string" ? p["email"] : undefined,
-    });
   }
 
   const config: YardConfig = {
     version: typeof root["version"] === "number" ? root["version"] : 1,
     providers,
-    email: typeof root["email"] === "string" ? root["email"] : undefined,
-    clusters: clustersObj as YardConfig["clusters"],
+    email: yardEmail,
+    clusters,
     projects,
   };
 
@@ -192,13 +284,30 @@ export function getEnabledEntrypoints(config: YardConfig): string[] {
   const seen = new Set<string>();
   const entrypoints: string[] = [];
   for (const provider of enabled) {
-    const file = PROVIDER_ENTRYPOINTS[provider];
+    const file = Object.hasOwn(PROVIDER_ENTRYPOINTS, provider)
+      ? PROVIDER_ENTRYPOINTS[provider]
+      : undefined;
     if (file && !seen.has(file)) {
       seen.add(file);
       entrypoints.push(file);
     }
   }
   return entrypoints;
+}
+
+/** Deduplicate entrypoint files by resolved symlink target (live or dangling). */
+export function dedupeEntrypointPaths(repoRoot: string, filenames: string[]): EntrypointTarget[] {
+  const seenTargets = new Set<string>();
+  const result: EntrypointTarget[] = [];
+  for (const filename of filenames) {
+    const filePath = join(repoRoot, filename);
+    const targetKey = resolveSymlinkTarget(filePath);
+    if (!seenTargets.has(targetKey)) {
+      seenTargets.add(targetKey);
+      result.push({ filename, path: filePath, targetKey });
+    }
+  }
+  return result;
 }
 
 /** Resolve effective rules, state_dir, wiki, and email for a project. */
@@ -208,11 +317,21 @@ export function resolveProjectConfig(
   project: ProjectConfig,
   cwd: string,
 ): ResolveResult {
-  const cluster = project.cluster ? config.clusters?.[project.cluster] : undefined;
-  const ruleNames = ["base", ...(cluster?.rules ?? []), ...(project.rules ?? [])];
+  assertValidSlug(project.id, "project id");
+  if (project.cluster) {
+    assertValidSlug(project.cluster, "cluster name");
+  }
+  const cluster =
+    project.cluster && config.clusters && Object.hasOwn(config.clusters, project.cluster)
+      ? config.clusters[project.cluster]
+      : undefined;
+  const clusterRules = Array.isArray(cluster?.rules) ? cluster.rules : [];
+  const projectRules = Array.isArray(project.rules) ? project.rules : [];
+  const ruleNames = ["base", ...clusterRules, ...projectRules];
   const seen = new Set<string>();
   const ruleFiles: string[] = [];
   for (const name of ruleNames) {
+    assertValidSlug(name, "rule name");
     if (!seen.has(name)) {
       seen.add(name);
       ruleFiles.push(join(yardDir, "rules", `${name}.md`));

@@ -1,8 +1,8 @@
-export const PROVIDER_ENTRYPOINTS: Record<string, string> = {
+export const PROVIDER_ENTRYPOINTS: Record<string, string> = Object.assign(Object.create(null), {
   claude: "CLAUDE.md",
   codex: "AGENTS.md",
   antigravity: "AGENTS.md",
-};
+});
 
 export const DEFAULT_PROVIDERS = ["claude", "codex", "antigravity"] as const;
 
@@ -15,6 +15,7 @@ ${MANAGED_BLOCK_END}`;
 export const YARD_KEYS = new Set(["version", "providers", "email", "clusters", "projects"]);
 export const CLUSTER_KEYS = new Set(["rules", "wiki", "email"]);
 export const PROJECT_KEYS = new Set(["id", "path", "cluster", "rules", "wiki", "email"]);
+export const SAFE_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
 export interface ClusterConfig {
   rules?: string[];
@@ -31,12 +32,16 @@ export interface ProjectConfig {
   email?: string;
 }
 
+export interface ParsedProject extends ProjectConfig {
+  sourceIndex: number;
+}
+
 export interface YardConfig {
   version: number;
   providers?: string[];
   email?: string;
   clusters?: Record<string, ClusterConfig>;
-  projects?: ProjectConfig[];
+  projects?: ParsedProject[];
 }
 
 export interface ResolveResult {

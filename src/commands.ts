@@ -1,8 +1,8 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMap, isSeq, YAMLSeq } from "yaml";
-import { atomicWriteFile, canonicalPath, isCommandOnPath } from "./fs-utils.js";
+import { atomicWriteFile, canonicalPath, isCommandOnPath, isPathInside } from "./fs-utils.js";
 import { getLocalGitEmail, inspectGitRepo, setLocalGitEmail } from "./git.js";
 import { inspectManagedBlock, removeManagedBlock, upsertManagedBlock } from "./managed-block.js";
 import {
@@ -11,10 +11,13 @@ import {
   type DoctorFinding,
   type DoctorReport,
   type ListReport,
+  type ParsedProject,
   type ProjectConfig,
   type ResolveResult,
 } from "./types.js";
 import {
+  assertValidSlug,
+  dedupeEntrypointPaths,
   getEnabledEntrypoints,
   loadYard,
   resolveProjectConfig,
@@ -42,18 +45,28 @@ export interface ResolveOptions {
   path?: string;
 }
 
-function isPathInside(target: string, root: string): boolean {
-  const rel = relative(root, target);
-  return rel === "" || (!rel.startsWith("..") && rel !== "..");
-}
-
-function toProjectPathForYard(yardDir: string, absRepoPath: string): string {
-  const rel = relative(yardDir, absRepoPath);
+function toProjectPathForYard(yardDir: string, absTarget: string): string {
+  const rel = relative(yardDir, absTarget);
   if (rel === "") return ".";
   if (!rel.startsWith("..") || rel.split(sep).filter((s) => s === "..").length <= 2) {
     return rel.startsWith(".") ? rel : `./${rel}`;
   }
-  return absRepoPath;
+  return absTarget;
+}
+
+function arraysEqual(a?: string[], b?: string[]): boolean {
+  if (!a && !b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((v, i) => v === b[i]);
+}
+
+function assertCleanYardForWrite(findings: DoctorFinding[], yardDir: string): void {
+  const errors = findings.filter((f) => f.severity === "error");
+  if (errors.length > 0) {
+    throw new Error(
+      `Cannot modify ${join(yardDir, "yard.yaml")} due to schema errors: ${errors[0]!.message}`,
+    );
+  }
 }
 
 /** Initialize a new Yard directory idempotently. */
@@ -97,7 +110,9 @@ export function cmdAttach(
   targetPath: string,
   opts: AttachOptions,
 ): ResolveResult & { entrypoints: Record<string, string> } {
-  const { doc, config } = loadYard(yardDir);
+  const { doc, config, findings } = loadYard(yardDir);
+  assertCleanYardForWrite(findings, yardDir);
+
   const absTarget = canonicalPath(targetPath);
   if (!existsSync(absTarget)) {
     throw new Error(`Target path does not exist: ${absTarget}`);
@@ -111,16 +126,62 @@ export function cmdAttach(
   }
 
   const repoRoot = gitInfo ? gitInfo.toplevel : absTarget;
-  const projectId = opts.id ?? basename(repoRoot);
-  if (opts.cluster && !config.clusters?.[opts.cluster]) {
-    throw new Error(`Cluster "${opts.cluster}" is not defined in yard.yaml`);
+  const existingProjects = config.projects ?? [];
+  const byPath = existingProjects.find(
+    (p) => resolveYardRelative(yardDir, p.path) === repoRoot,
+  );
+  const projectId = opts.id ?? byPath?.id ?? basename(repoRoot);
+  assertValidSlug(projectId, "project id");
+
+  const byId = existingProjects.find((p) => p.id === projectId);
+  if (byId && resolveYardRelative(yardDir, byId.path) !== repoRoot) {
+    throw new Error(
+      `Project id "${projectId}" is already registered at ${resolveYardRelative(yardDir, byId.path)}. Pass --id <unique-id> to attach ${repoRoot}.`,
+    );
+  }
+  if (byPath && opts.id && byPath.id !== opts.id) {
+    throw new Error(
+      `Repository ${repoRoot} is already registered as "${byPath.id}". Detach it first or omit --id.`,
+    );
   }
 
-  const storedPath = toProjectPathForYard(yardDir, repoRoot);
-  const existingProjects = config.projects ?? [];
-  const existingIdx = existingProjects.findIndex(
-    (p) => p.id === projectId || resolveYardRelative(yardDir, p.path) === repoRoot,
-  );
+  if (opts.cluster) {
+    assertValidSlug(opts.cluster, "cluster name");
+    if (!config.clusters || !Object.hasOwn(config.clusters, opts.cluster)) {
+      throw new Error(`Cluster "${opts.cluster}" is not defined in yard.yaml`);
+    }
+  }
+  for (const r of opts.rules ?? []) {
+    assertValidSlug(r, "rule name");
+  }
+
+  const existing = byPath;
+  const storedPath = existing ? existing.path : toProjectPathForYard(yardDir, repoRoot);
+  const mergedRules = opts.rules && opts.rules.length > 0 ? opts.rules : existing?.rules;
+  const mergedCluster = opts.cluster ?? existing?.cluster;
+  const mergedWiki = opts.wiki
+    ? toProjectPathForYard(yardDir, canonicalPath(opts.wiki))
+    : existing?.wiki;
+  const mergedEmail = opts.email ?? existing?.email;
+
+  // Verify all entrypoint paths stay inside repoRoot (and outside .git), and blocks are not duplicate/malformed before mutating anything.
+  const entrypointTargets = dedupeEntrypointPaths(repoRoot, getEnabledEntrypoints(config));
+  for (const ep of entrypointTargets) {
+    if (!isPathInside(ep.targetKey, repoRoot)) {
+      throw new Error(`Entrypoint ${ep.path} resolves outside repository root (${ep.targetKey})`);
+    }
+    const relSegments = relative(repoRoot, ep.targetKey).split(sep);
+    if (
+      relSegments.includes(".git") ||
+      (gitInfo && (isPathInside(ep.targetKey, gitInfo.gitDir) || isPathInside(ep.targetKey, gitInfo.commonDir)))
+    ) {
+      throw new Error(`Entrypoint ${ep.path} resolves inside Git internals (${ep.targetKey})`);
+    }
+    const state = inspectManagedBlock(ep.path);
+    if (state === "duplicate" || state === "malformed") {
+      throw new Error(`Cannot update ${ep.path}: managed block is ${state}`);
+    }
+  }
 
   const rawProjectsNode = doc.get("projects", true);
   let projectsNode: YAMLSeq;
@@ -130,12 +191,7 @@ export function cmdAttach(
     projectsNode = new YAMLSeq();
     doc.set("projects", projectsNode);
   }
-
-  const existing = existingIdx >= 0 ? existingProjects[existingIdx] : undefined;
-  const mergedRules = opts.rules && opts.rules.length > 0 ? opts.rules : existing?.rules;
-  const mergedCluster = opts.cluster ?? existing?.cluster;
-  const mergedWiki = opts.wiki ?? existing?.wiki;
-  const mergedEmail = opts.email ?? existing?.email;
+  projectsNode.flow = false;
 
   const entryObj: Record<string, unknown> = {
     id: projectId,
@@ -146,23 +202,46 @@ export function cmdAttach(
   if (mergedWiki) entryObj["wiki"] = mergedWiki;
   if (mergedEmail) entryObj["email"] = mergedEmail;
 
-  if (existingIdx >= 0 && existingIdx < projectsNode.items.length) {
-    const existingNode = projectsNode.items[existingIdx];
+  let yamlChanged = false;
+  if (existing) {
+    const existingNode = projectsNode.items[existing.sourceIndex];
     if (isMap(existingNode)) {
-      existingNode.set("id", projectId);
-      existingNode.set("path", storedPath);
-      if (mergedCluster) existingNode.set("cluster", mergedCluster);
-      if (mergedRules && mergedRules.length > 0) existingNode.set("rules", mergedRules);
-      if (mergedWiki) existingNode.set("wiki", mergedWiki);
-      if (mergedEmail) existingNode.set("email", mergedEmail);
+      if (existing.id !== projectId) {
+        existingNode.set("id", projectId);
+        yamlChanged = true;
+      }
+      if (existing.path !== storedPath) {
+        existingNode.set("path", storedPath);
+        yamlChanged = true;
+      }
+      if (mergedCluster !== existing.cluster && mergedCluster) {
+        existingNode.set("cluster", mergedCluster);
+        yamlChanged = true;
+      }
+      if (!arraysEqual(mergedRules, existing.rules) && mergedRules && mergedRules.length > 0) {
+        existingNode.set("rules", mergedRules);
+        yamlChanged = true;
+      }
+      if (mergedWiki !== existing.wiki && mergedWiki) {
+        existingNode.set("wiki", mergedWiki);
+        yamlChanged = true;
+      }
+      if (mergedEmail !== existing.email && mergedEmail) {
+        existingNode.set("email", mergedEmail);
+        yamlChanged = true;
+      }
     } else {
-      projectsNode.items[existingIdx] = doc.createNode(entryObj);
+      projectsNode.items[existing.sourceIndex] = doc.createNode(entryObj);
+      yamlChanged = true;
     }
   } else {
     projectsNode.add(doc.createNode(entryObj));
+    yamlChanged = true;
   }
 
-  saveYard(yardDir, doc);
+  if (yamlChanged) {
+    saveYard(yardDir, doc);
+  }
 
   const projectConfig: ProjectConfig = {
     id: projectId,
@@ -177,9 +256,9 @@ export function cmdAttach(
   mkdirSync(resolved.state_dir, { recursive: true });
 
   const entrypoints: Record<string, string> = {};
-  for (const filename of getEnabledEntrypoints(config)) {
-    const status = upsertManagedBlock(join(repoRoot, filename));
-    entrypoints[filename] = status;
+  for (const ep of entrypointTargets) {
+    const status = upsertManagedBlock(ep.path);
+    entrypoints[ep.filename] = status;
   }
 
   if (gitInfo && resolved.email) {
@@ -194,93 +273,179 @@ export function cmdDetach(
   yardDir: string,
   targetOrId: string,
 ): { id: string; path: string; removed_blocks: string[]; state_preserved: string } {
-  const { doc, config } = loadYard(yardDir);
+  const { doc, config, findings } = loadYard(yardDir);
+  assertCleanYardForWrite(findings, yardDir);
+
   const projects = config.projects ?? [];
-
   const maybeAbs = existsSync(targetOrId) ? canonicalPath(targetOrId) : null;
-  const idx = projects.findIndex((p) => {
-    if (p.id === targetOrId) return true;
-    if (!maybeAbs) return false;
-    const pAbs = resolveYardRelative(yardDir, p.path);
-    return pAbs === maybeAbs || isPathInside(maybeAbs, pAbs);
-  });
 
-  if (idx === -1) {
+  // 1) Exact id match, 2) exact canonical path match, 3) longest path-prefix match.
+  let match = projects.find((p) => p.id === targetOrId);
+  if (!match && maybeAbs) {
+    match = projects.find((p) => resolveYardRelative(yardDir, p.path) === maybeAbs);
+  }
+  if (!match && maybeAbs) {
+    let bestLen = -1;
+    for (const p of projects) {
+      const pAbs = resolveYardRelative(yardDir, p.path);
+      if (isPathInside(maybeAbs, pAbs) && pAbs.length > bestLen) {
+        match = p;
+        bestLen = pAbs.length;
+      }
+    }
+  }
+
+  if (!match) {
     throw new Error(`Project "${targetOrId}" is not registered in ${join(yardDir, "yard.yaml")}`);
   }
 
-  const project = projects[idx]!;
-  const projectAbs = resolveYardRelative(yardDir, project.path);
-  const removedBlocks: string[] = [];
+  const projectAbs = resolveYardRelative(yardDir, match.path);
 
-  const candidateFiles = new Set<string>([
-    ...getEnabledEntrypoints(config),
-    ...Object.values(PROVIDER_ENTRYPOINTS),
-  ]);
-  for (const filename of candidateFiles) {
-    const filePath = join(projectAbs, filename);
-    if (removeManagedBlock(filePath)) {
-      removedBlocks.push(filename);
+  const candidateFiles = Array.from(
+    new Set([...getEnabledEntrypoints(config), ...Object.values(PROVIDER_ENTRYPOINTS)]),
+  );
+  const projectIsDir = existsSync(projectAbs) && statSync(projectAbs).isDirectory();
+  const insideTargets = projectIsDir
+    ? dedupeEntrypointPaths(projectAbs, candidateFiles).filter((ep) =>
+        isPathInside(ep.targetKey, projectAbs),
+      )
+    : [];
+  for (const ep of insideTargets) {
+    const state = inspectManagedBlock(ep.path);
+    if (state === "malformed") {
+      throw new Error(`Cannot update ${ep.path}: managed block is ${state}`);
+    }
+  }
+
+  const removedBlocks: string[] = [];
+  for (const ep of insideTargets) {
+    if (removeManagedBlock(ep.path)) {
+      removedBlocks.push(ep.filename);
     }
   }
 
   const projectsNode = doc.get("projects", true);
-  if (isSeq(projectsNode) && idx < projectsNode.items.length) {
-    projectsNode.delete(idx);
+  if (isSeq(projectsNode) && match.sourceIndex < projectsNode.items.length) {
+    projectsNode.delete(match.sourceIndex);
     saveYard(yardDir, doc);
   }
 
   return {
-    id: project.id,
+    id: match.id,
     path: projectAbs,
     removed_blocks: removedBlocks,
-    state_preserved: join(yardDir, "state", project.id),
+    state_preserved: join(yardDir, "state", match.id),
   };
+}
+
+function assertResolveConfigHealthy(
+  yardDir: string,
+  findings: DoctorFinding[],
+  project: ParsedProject,
+  clusters: Record<string, unknown> | undefined,
+): void {
+  const yardFile = join(yardDir, "yard.yaml");
+  const rootError = findings.find(
+    (f) =>
+      f.severity === "error" &&
+      (f.code === "yaml_syntax" ||
+        f.target === yardFile ||
+        f.target?.startsWith("yard.yaml")),
+  );
+  if (rootError) {
+    throw new Error(`${rootError.message}. Run "llmyard doctor" for details.`);
+  }
+
+  if (project.cluster && (!clusters || !Object.hasOwn(clusters, project.cluster))) {
+    throw new Error(
+      `Project "${project.id}" references undefined cluster "${project.cluster}". Run "llmyard doctor" for details.`,
+    );
+  }
+
+  const projectPrefix = `projects[${project.id}]`;
+  const clusterPrefix = project.cluster ? `clusters.${project.cluster}` : null;
+  const relevantError = findings.find((f) => {
+    if (f.severity !== "error" || !f.target) return false;
+    if (f.target === projectPrefix || f.target.startsWith(`${projectPrefix}.`)) return true;
+    if (
+      clusterPrefix &&
+      (f.target === clusterPrefix || f.target.startsWith(`${clusterPrefix}.`))
+    ) {
+      return true;
+    }
+    return false;
+  });
+  if (relevantError) {
+    throw new Error(`${relevantError.message}. Run "llmyard doctor" for details.`);
+  }
 }
 
 /** Resolve project configuration by id or directory/worktree path. */
 export function cmdResolve(yardDir: string, opts: ResolveOptions): ResolveResult {
-  const { config } = loadYard(yardDir);
+  const { config, findings } = loadYard(yardDir);
   const projects = config.projects ?? [];
+  const yardFile = join(yardDir, "yard.yaml");
+  const syntaxOrRootError = findings.find(
+    (f) =>
+      f.severity === "error" &&
+      (f.code === "yaml_syntax" || f.target === yardFile || f.target?.startsWith("yard.yaml")),
+  );
+  if (syntaxOrRootError) {
+    throw new Error(`${syntaxOrRootError.message}. Run "llmyard doctor" for details.`);
+  }
+
+  let matched: ParsedProject | null = null;
+  let resolvedCwd = "";
 
   if (opts.id) {
     const found = projects.find((p) => p.id === opts.id);
     if (!found) {
       throw new Error(`Unknown project id: ${opts.id}`);
     }
-    const projectAbs = resolveYardRelative(yardDir, found.path);
-    return resolveProjectConfig(yardDir, config, found, projectAbs);
-  }
+    matched = found;
+    resolvedCwd = resolveYardRelative(yardDir, found.path);
+  } else {
+    resolvedCwd = canonicalPath(opts.path ?? process.cwd());
+    const gitInfo = inspectGitRepo(resolvedCwd);
 
-  const targetCwd = canonicalPath(opts.path ?? process.cwd());
-  const gitInfo = inspectGitRepo(targetCwd);
-
-  if (gitInfo) {
-    for (const project of projects) {
-      const projectAbs = resolveYardRelative(yardDir, project.path);
-      const projectGit = inspectGitRepo(projectAbs);
-      if (projectGit && projectGit.commonDir === gitInfo.commonDir) {
-        return resolveProjectConfig(yardDir, config, project, targetCwd);
+    if (gitInfo) {
+      let bestGitMatch: ParsedProject | null = null;
+      let bestGitLen = -1;
+      for (const project of projects) {
+        const projectAbs = resolveYardRelative(yardDir, project.path);
+        const projectGit = inspectGitRepo(projectAbs);
+        if (projectGit && projectGit.commonDir === gitInfo.commonDir) {
+          if (isPathInside(resolvedCwd, projectAbs) && projectAbs.length > bestGitLen) {
+            bestGitMatch = project;
+            bestGitLen = projectAbs.length;
+          } else if (!bestGitMatch) {
+            bestGitMatch = project;
+          }
+        }
+      }
+      if (bestGitMatch) {
+        matched = bestGitMatch;
       }
     }
-  }
 
-  // Fallback for non-Git directories: longest matching path prefix.
-  let bestMatch: ProjectConfig | null = null;
-  let bestLen = -1;
-  for (const project of projects) {
-    const projectAbs = resolveYardRelative(yardDir, project.path);
-    if (isPathInside(targetCwd, projectAbs) && projectAbs.length > bestLen) {
-      bestMatch = project;
-      bestLen = projectAbs.length;
+    if (!matched) {
+      let bestLen = -1;
+      for (const project of projects) {
+        const projectAbs = resolveYardRelative(yardDir, project.path);
+        if (isPathInside(resolvedCwd, projectAbs) && projectAbs.length > bestLen) {
+          matched = project;
+          bestLen = projectAbs.length;
+        }
+      }
+    }
+
+    if (!matched) {
+      throw new Error(`No registered project matches ${resolvedCwd}`);
     }
   }
 
-  if (!bestMatch) {
-    throw new Error(`No registered project matches ${targetCwd}`);
-  }
-
-  return resolveProjectConfig(yardDir, config, bestMatch, targetCwd);
+  assertResolveConfigHealthy(yardDir, findings, matched, config.clusters);
+  return resolveProjectConfig(yardDir, config, matched, resolvedCwd);
 }
 
 /** Run read-only mechanical health checks on the Yard and attached projects. */
@@ -288,21 +453,10 @@ export function cmdDoctor(yardDir: string): DoctorReport {
   const resolvedYard = canonicalPath(yardDir);
   const { config, findings } = loadYard(resolvedYard);
 
-  if (config.providers) {
-    for (const p of config.providers) {
-      if (!PROVIDER_ENTRYPOINTS[p]) {
-        findings.push({
-          code: "unknown_provider",
-          severity: "error",
-          message: `Unknown provider "${p}" (supported: ${DEFAULT_PROVIDERS.join(", ")})`,
-          target: "yard.yaml",
-        });
-      }
-    }
-  }
-
   const baseRule = join(resolvedYard, "rules", "base.md");
+  const missingRulesReported = new Set<string>();
   if (!existsSync(baseRule)) {
+    missingRulesReported.add(baseRule);
     findings.push({
       code: "missing_base_rule",
       severity: "error",
@@ -315,7 +469,8 @@ export function cmdDoctor(yardDir: string): DoctorReport {
     for (const [name, cluster] of Object.entries(config.clusters)) {
       for (const r of cluster.rules ?? []) {
         const rulePath = join(resolvedYard, "rules", `${r}.md`);
-        if (!existsSync(rulePath)) {
+        if (!existsSync(rulePath) && !missingRulesReported.has(rulePath)) {
+          missingRulesReported.add(rulePath);
           findings.push({
             code: "missing_rule_file",
             severity: "error",
@@ -339,6 +494,7 @@ export function cmdDoctor(yardDir: string): DoctorReport {
   }
 
   const seenIds = new Set<string>();
+  const seenPaths = new Map<string, string>();
   const entrypoints = getEnabledEntrypoints(config);
 
   for (const project of config.projects ?? []) {
@@ -352,7 +508,7 @@ export function cmdDoctor(yardDir: string): DoctorReport {
     }
     seenIds.add(project.id);
 
-    if (project.cluster && !config.clusters?.[project.cluster]) {
+    if (project.cluster && (!config.clusters || !Object.hasOwn(config.clusters, project.cluster))) {
       findings.push({
         code: "unknown_cluster",
         severity: "error",
@@ -361,7 +517,39 @@ export function cmdDoctor(yardDir: string): DoctorReport {
       });
     }
 
-    const resolved = resolveProjectConfig(resolvedYard, config, project, project.path);
+    let resolved: ResolveResult;
+    try {
+      resolved = resolveProjectConfig(resolvedYard, config, project, resolvedYard);
+    } catch (err) {
+      if (
+        !findings.some(
+          (f) =>
+            f.code === "invalid_slug" &&
+            (f.target === project.id ||
+              f.target === `projects[${project.id}]` ||
+              f.target?.startsWith(`projects[${project.id}].`)),
+        )
+      ) {
+        findings.push({
+          code: "invalid_slug",
+          severity: "error",
+          message: err instanceof Error ? err.message : String(err),
+          target: project.id,
+        });
+      }
+      continue;
+    }
+    const prevId = seenPaths.get(resolved.path);
+    if (prevId && prevId !== project.id) {
+      findings.push({
+        code: "duplicate_project_path",
+        severity: "error",
+        message: `Project "${project.id}" shares path ${resolved.path} with "${prevId}"`,
+        target: resolved.path,
+      });
+    }
+    seenPaths.set(resolved.path, project.id);
+
     if (!existsSync(resolved.path)) {
       findings.push({
         code: "missing_project_path",
@@ -372,8 +560,19 @@ export function cmdDoctor(yardDir: string): DoctorReport {
       continue;
     }
 
+    if (!statSync(resolved.path).isDirectory()) {
+      findings.push({
+        code: "project_path_not_dir",
+        severity: "error",
+        message: `Project "${project.id}" path is not a directory: ${resolved.path}`,
+        target: resolved.path,
+      });
+      continue;
+    }
+
     for (const ruleFile of resolved.rule_files) {
-      if (!existsSync(ruleFile)) {
+      if (!existsSync(ruleFile) && !missingRulesReported.has(ruleFile)) {
+        missingRulesReported.add(ruleFile);
         findings.push({
           code: "missing_rule_file",
           severity: "error",
@@ -401,15 +600,23 @@ export function cmdDoctor(yardDir: string): DoctorReport {
       });
     }
 
-    for (const filename of entrypoints) {
-      const blockPath = join(resolved.path, filename);
-      const state = inspectManagedBlock(blockPath);
+    for (const ep of dedupeEntrypointPaths(resolved.path, entrypoints)) {
+      if (!isPathInside(ep.targetKey, resolved.path)) {
+        findings.push({
+          code: "managed_block_outside_repo",
+          severity: "error",
+          message: `Project "${project.id}" entrypoint ${ep.path} resolves outside repository root (${ep.targetKey})`,
+          target: ep.path,
+        });
+        continue;
+      }
+      const state = inspectManagedBlock(ep.path);
       if (state !== "ok") {
         findings.push({
           code: `managed_block_${state}`,
           severity: "error",
-          message: `Project "${project.id}" entrypoint ${blockPath} managed block is ${state}`,
-          target: blockPath,
+          message: `Project "${project.id}" entrypoint ${ep.path} managed block is ${state}`,
+          target: ep.path,
         });
       }
     }

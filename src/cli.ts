@@ -57,7 +57,13 @@ function main(): void {
 
   switch (cmd) {
     case "attach": {
-      const target = positionals[1] ?? ".";
+      if (values.path !== undefined) {
+        throw new Error("attach takes a positional <path>, not --path");
+      }
+      const target = positionals[1];
+      if (!target) {
+        throw new Error("attach requires <path>");
+      }
       const result = cmdAttach(yardDir, target, {
         id: values.id,
         cluster: values.cluster,
@@ -75,10 +81,11 @@ function main(): void {
       return;
     }
     case "resolve": {
-      const result = cmdResolve(yardDir, {
-        id: values.id ?? positionals[1],
-        path: values.path,
-      });
+      const id = values.id ?? positionals[1];
+      if (id && values.path) {
+        throw new Error("resolve accepts either <id> or --path <dir>, not both");
+      }
+      const result = cmdResolve(yardDir, { id, path: values.path });
       console.log(JSON.stringify(result, null, 2));
       return;
     }

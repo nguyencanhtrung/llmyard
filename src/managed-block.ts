@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, unlinkSync } from "node:fs";
-import { atomicWriteFile } from "./fs-utils.js";
+import { existsSync, lstatSync, readFileSync, unlinkSync } from "node:fs";
+import { atomicWriteFile, resolveSymlinkTarget } from "./fs-utils.js";
 import { MANAGED_BLOCK, MANAGED_BLOCK_END, MANAGED_BLOCK_START } from "./types.js";
 
 export type BlockState = "ok" | "missing" | "duplicate" | "mismatch" | "malformed";
@@ -22,8 +22,9 @@ function findBlocks(text: string): Array<{ start: number; end: number }> {
 
 /** Inspect managed block state inside an entrypoint file. */
 export function inspectManagedBlock(filePath: string): BlockState {
-  if (!existsSync(filePath)) return "missing";
-  const text = readFileSync(filePath, "utf8");
+  const targetPath = resolveSymlinkTarget(filePath);
+  if (!existsSync(targetPath)) return "missing";
+  const text = readFileSync(targetPath, "utf8");
   let blocks: Array<{ start: number; end: number }>;
   try {
     blocks = findBlocks(text);
@@ -39,12 +40,13 @@ export function inspectManagedBlock(filePath: string): BlockState {
 
 /** Idempotently insert or replace the llmyard managed block in a file. */
 export function upsertManagedBlock(filePath: string): "created" | "updated" | "unchanged" {
-  if (!existsSync(filePath)) {
-    atomicWriteFile(filePath, `${MANAGED_BLOCK}\n`);
+  const targetPath = resolveSymlinkTarget(filePath);
+  if (!existsSync(targetPath)) {
+    atomicWriteFile(targetPath, `${MANAGED_BLOCK}\n`);
     return "created";
   }
 
-  const text = readFileSync(filePath, "utf8");
+  const text = readFileSync(targetPath, "utf8");
   let blocks: Array<{ start: number; end: number }>;
   try {
     blocks = findBlocks(text);
@@ -55,7 +57,7 @@ export function upsertManagedBlock(filePath: string): "created" | "updated" | "u
   if (blocks.length === 0) {
     const trimmed = text.trimEnd();
     const next = trimmed.length === 0 ? `${MANAGED_BLOCK}\n` : `${trimmed}\n\n${MANAGED_BLOCK}\n`;
-    atomicWriteFile(filePath, next);
+    atomicWriteFile(targetPath, next);
     return "updated";
   }
 
@@ -69,14 +71,17 @@ export function upsertManagedBlock(filePath: string): "created" | "updated" | "u
   }
 
   const next = `${text.slice(0, only.start)}${MANAGED_BLOCK}${text.slice(only.end)}`;
-  atomicWriteFile(filePath, next);
+  atomicWriteFile(targetPath, next);
   return "updated";
 }
 
-/** Remove the managed block from a file, unlinking if nothing else remains. */
+/** Remove only the managed block and its immediate surrounding separator, preserving symlinks and user formatting. */
 export function removeManagedBlock(filePath: string): boolean {
-  if (!existsSync(filePath)) return false;
-  const text = readFileSync(filePath, "utf8");
+  const isSymlink = lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+  const targetPath = resolveSymlinkTarget(filePath);
+  if (!existsSync(targetPath)) return false;
+  const text = readFileSync(targetPath, "utf8");
+
   let blocks: Array<{ start: number; end: number }>;
   try {
     blocks = findBlocks(text);
@@ -88,14 +93,34 @@ export function removeManagedBlock(filePath: string): boolean {
   let next = text;
   for (let i = blocks.length - 1; i >= 0; i--) {
     const b = blocks[i]!;
-    next = `${next.slice(0, b.start)}${next.slice(b.end)}`;
+    let start = b.start;
+    let end = b.end;
+    if (end < next.length && next[end] === "\n") {
+      end += 1;
+    }
+    const hasBefore = start > 0;
+    const hasAfter = end < next.length;
+    if (hasBefore && hasAfter) {
+      // Keep a single blank-line separator (\n\n) between preceding and following user content.
+      while (start > 2 && next[start - 1] === "\n" && next[start - 2] === "\n" && next[start - 3] === "\n") {
+        start -= 1;
+      }
+    } else {
+      while (start > 0 && next[start - 1] === "\n") {
+        start -= 1;
+      }
+    }
+    next = `${next.slice(0, start)}${next.slice(end)}`;
   }
 
-  const cleaned = next.replace(/\n{3,}/g, "\n\n").trim();
-  if (cleaned.length === 0) {
-    unlinkSync(filePath);
+  if (next.trim().length === 0) {
+    if (isSymlink) {
+      atomicWriteFile(targetPath, "");
+    } else {
+      unlinkSync(targetPath);
+    }
   } else {
-    atomicWriteFile(filePath, `${cleaned}\n`);
+    atomicWriteFile(targetPath, next.endsWith("\n") ? next : `${next}\n`);
   }
   return true;
 }

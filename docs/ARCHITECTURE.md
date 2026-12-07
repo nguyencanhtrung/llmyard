@@ -71,8 +71,8 @@ Because the block carries no local paths and `resolve` uses `git rev-parse --git
 
 | Command | Behavior |
 | :--- | :--- |
-| `llmyard init [dir]` | Create `yard.yaml`, `rules/base.md`, and `state/` |
-| `llmyard attach <path> [--id X] [--cluster C] [--rule R]...` | Idempotently register repo, insert managed block, set `user.email`, create `state/<id>/` (refuses linked worktrees; run on main checkout) |
+| `llmyard init [dir]` | Create `yard.yaml`, 5 starter rules (`base`, `git-workflow`, `evidence`, `verification`, `review`), and `state/` |
+| `llmyard attach <path> [--id X] [--cluster C] [--rule R]... [--email E] [--wiki W]` | Idempotently register repo, insert managed block, set `user.email`, create `state/<id>/` (refuses linked worktrees; run on main checkout) |
 | `llmyard detach <path\|id>` | Remove managed block and `yard.yaml` entry; keep `state/<id>/` |
 | `llmyard resolve [<id> \| --path <dir>]` | Resolve repo or worktree via `--git-common-dir` (fallback: path prefix) |
 | `llmyard list` | List configured `clusters`, available `rules`, and attached `projects` |
@@ -103,7 +103,7 @@ The CLI does not parse or enforce these files; agents and skills manage them by 
 
 ## 7. Tech Stack & Distribution
 
-- **Runtime & Language:** Node.js `>=22.18`, TypeScript (`erasableSyntaxOnly`, compiled via `tsc` to `dist/*.js`), **≤1 runtime dependency (`yaml`)**, `node:*` built-ins, `git` CLI subprocesses, atomic writes.
+- **Runtime & Language:** Node.js `^22.18.0 || >=24.0.0`, TypeScript (`erasableSyntaxOnly`, compiled via `tsc` to `dist/*.js`), **≤1 runtime dependency (`yaml`)**, `node:*` built-ins, `git` CLI subprocesses, atomic writes.
 - **Distribution:** npm (`npm i -g llmyard` / `npx llmyard`) published via GitHub Actions OIDC Trusted Publishing with provenance and no `postinstall` script.
 
 ## 8. Deferred (v0.2+, trigger-driven)

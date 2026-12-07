@@ -2,7 +2,7 @@
 
 **File-first, multi-project AI coding harness for Claude Code, Codex, Antigravity, and any Markdown-aware coding agent.**
 
-> **Status:** `v0.1.0` CLI core implemented (`Node.js >=22.18`).
+> **Status:** `v0.1.0` CLI core implemented (`Node.js ^22.18.0 || >=24.0.0`).
 > Part of a clean, UNIX-style companion trio: **`llmyard`** (rules, state & routing) · [`llmtop`](https://github.com/nguyencanhtrung/llmtop) (usage & transcript queries) · **Worktrunk (`wt`)** (fast Git worktrees).
 
 ## Why `llmyard`?
@@ -39,7 +39,7 @@ llmyard detach my-app
 
 Run `llmyard doctor` on a fresh machine to see which tools are installed and what is missing:
 
-- **Required:** **Node.js `>=22.18`** and **`git`**.
+- **Required:** **Node.js `^22.18.0 || >=24.0.0`** and **`git`**.
 - **Recommended CLIs:**
   - **`gitleaks`** — required if you keep the mandatory secret-scan gate in starter `rules/base.md`.
   - **[`llmtop`](https://github.com/nguyencanhtrung/llmtop)** (`npm i -g llmtop`) — session history, token usage, and raw transcript lookup (`llmtop usage --project <id> --by session --json`, `llmtop show SESSION:LINE`).
