@@ -25,10 +25,13 @@ llmyard attach ../my-app --rule git-workflow --rule evidence --rule verification
 # 3. Resolve rules, state_dir, wiki, and email from any checkout or Git worktree
 llmyard resolve --path .
 
-# 4. Run mechanical health checks across the Yard
+# 4. List configured clusters, available rules, and attached projects
+llmyard list
+
+# 5. Run mechanical health checks across the Yard
 llmyard doctor
 
-# 5. Detach cleanly when needed (preserves state/<id>/)
+# 6. Detach cleanly when needed (preserves state/<id>/)
 llmyard detach my-app
 ```
 
@@ -45,7 +48,7 @@ Run `llmyard doctor` on a fresh machine to see which tools are installed and wha
 
 ## Documentation
 
-- [Architecture (v0.1)](docs/ARCHITECTURE.md) — Core invariants, Yard layout, `yard.yaml` schema, 5-command CLI surface, and tech stack.
+- [Architecture (v0.1)](docs/ARCHITECTURE.md) — Core invariants, Yard layout, `yard.yaml` schema, CLI surface, and tech stack.
 
 ## License
 

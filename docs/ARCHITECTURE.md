@@ -75,7 +75,8 @@ Because the block carries no local paths and `resolve` uses `git rev-parse --git
 | `llmyard attach <path> [--id X] [--cluster C] [--rule R]...` | Idempotently register repo, insert managed block, set `user.email`, create `state/<id>/` (refuses linked worktrees; run on main checkout) |
 | `llmyard detach <path\|id>` | Remove managed block and `yard.yaml` entry; keep `state/<id>/` |
 | `llmyard resolve [<id> \| --path <dir>]` | Resolve repo or worktree via `--git-common-dir` (fallback: path prefix) |
-| `llmyard doctor` | Validate schema + unknown keys, paths, `rule_files`, managed blocks, `user.email`, `state_dir`, `wiki`; exit non-zero on error |
+| `llmyard list` | List configured `clusters`, available `rules`, and attached `projects` |
+| `llmyard doctor` | Validate schema + unknown keys, paths, `rule_files`, managed blocks, `user.email`, `state_dir`, `wiki`, and host tools; exit non-zero on error |
 
 `resolve` output (8 keys):
 

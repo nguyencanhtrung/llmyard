@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { cmdAttach, cmdDetach, cmdDoctor, cmdInit, cmdResolve } from "./commands.js";
+import { cmdAttach, cmdDetach, cmdDoctor, cmdInit, cmdList, cmdResolve } from "./commands.js";
 import { resolveYardHome } from "./fs-utils.js";
 
 const VERSION = "0.1.0";
@@ -12,6 +12,7 @@ Usage:
   llmyard attach <path> [--id <id>] [--cluster <name>] [--rule <name>]... [--email <addr>] [--wiki <path>] [--yard <dir>]
   llmyard detach <path|id> [--yard <dir>]
   llmyard resolve [<id> | --path <dir>] [--yard <dir>]
+  llmyard list [--yard <dir>]
   llmyard doctor [--yard <dir>]
 
 Environment:
@@ -79,6 +80,10 @@ function main(): void {
         path: values.path,
       });
       console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+    case "list": {
+      console.log(JSON.stringify(cmdList(yardDir), null, 2));
       return;
     }
     case "doctor": {

@@ -63,3 +63,10 @@ export interface DoctorReport {
   tools: Record<string, boolean>;
   findings: DoctorFinding[];
 }
+
+export interface ListReport {
+  yard: string;
+  clusters: string[];
+  rules: string[];
+  projects: Array<{ id: string; cluster: string | null; path: string }>;
+}

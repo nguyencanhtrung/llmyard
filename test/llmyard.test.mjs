@@ -179,6 +179,23 @@ projects: []
     assert.equal(resolvedById.status, 0);
     assert.equal(resolvedById.json.id, "flight-control");
 
+    // 3b. list returns clusters, rules, and projects
+    const listed = runCli(["list"], env);
+    assert.equal(listed.status, 0);
+    assert.deepEqual(listed.json.clusters, ["robotics"]);
+    assert.deepEqual(listed.json.rules, [
+      "base",
+      "evidence",
+      "flight-control",
+      "git-workflow",
+      "review",
+      "simulation",
+      "verification",
+    ]);
+    assert.deepEqual(listed.json.projects, [
+      { id: "flight-control", cluster: "robotics", path: repoDir },
+    ]);
+
     // 4. doctor passes on healthy Yard
     const docOk = runCli(["doctor"], env);
     assert.equal(docOk.status, 0);

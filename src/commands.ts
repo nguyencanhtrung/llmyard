@@ -10,6 +10,7 @@ import {
   PROVIDER_ENTRYPOINTS,
   type DoctorFinding,
   type DoctorReport,
+  type ListReport,
   type ProjectConfig,
   type ResolveResult,
 } from "./types.js";
@@ -473,5 +474,33 @@ export function cmdDoctor(yardDir: string): DoctorReport {
     yard: resolvedYard,
     tools,
     findings,
+  };
+}
+
+/** List configured clusters, available rules, and attached projects. */
+export function cmdList(yardDir: string): ListReport {
+  const resolvedYard = canonicalPath(yardDir);
+  const { config } = loadYard(resolvedYard);
+
+  const clusters = Object.keys(config.clusters ?? {}).sort();
+  const rulesDir = join(resolvedYard, "rules");
+  const rules = existsSync(rulesDir)
+    ? readdirSync(rulesDir)
+        .filter((file) => file.endsWith(".md"))
+        .map((file) => file.slice(0, -3))
+        .sort()
+    : [];
+
+  const projects = (config.projects ?? []).map((p) => ({
+    id: p.id,
+    cluster: p.cluster ?? null,
+    path: resolveYardRelative(resolvedYard, p.path),
+  }));
+
+  return {
+    yard: resolvedYard,
+    clusters,
+    rules,
+    projects,
   };
 }
