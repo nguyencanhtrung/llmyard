@@ -117,7 +117,10 @@ test("install.sh installs local tarball, initializes yard, configures hooks idem
 
     const installedBin = join(npmPrefix, "bin", "llmyard");
     assert.equal(existsSync(installedBin), true);
-    const ver = execFileSync(installedBin, ["--version"], { env, encoding: "utf8" }).trim();
+    const ver = execFileSync(installedBin, ["--version"], {
+      env: { ...process.env, ...env },
+      encoding: "utf8",
+    }).trim();
     const pkgVer = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).version;
     assert.equal(ver, pkgVer);
 
