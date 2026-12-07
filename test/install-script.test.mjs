@@ -96,7 +96,7 @@ test("install.sh installs local tarball, initializes yard, configures hooks idem
     );
 
     // Pack local llmyard tarball.
-    execFileSync("npm", ["pack", "--pack-destination", packDir], { cwd: REPO_ROOT, stdio: "ignore" });
+    execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", packDir], { cwd: REPO_ROOT, stdio: "ignore" });
     const tgz = readdirSync(packDir).find((f) => f.endsWith(".tgz"));
     assert.ok(tgz, "expected packed tarball");
     const tgzPath = join(packDir, tgz);
@@ -165,7 +165,7 @@ test("install.sh handles Codex multi-line trailing comma writable_roots and skip
     const npmPrefix = join(scratch, "npm-prefix");
     mkdirSync(packDir, { recursive: true });
     mkdirSync(npmPrefix, { recursive: true });
-    execFileSync("npm", ["pack", "--pack-destination", packDir], { cwd: REPO_ROOT, stdio: "ignore" });
+    execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", packDir], { cwd: REPO_ROOT, stdio: "ignore" });
     const tgzPath = join(packDir, readdirSync(packDir).find((f) => f.endsWith(".tgz")));
 
     const cases = [
