@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { isMap, isSeq, YAMLSeq } from "yaml";
 import { atomicWriteFile, canonicalPath } from "./fs-utils.js";
 import { getLocalGitEmail, inspectGitRepo, setLocalGitEmail } from "./git.js";
@@ -25,12 +26,7 @@ providers: [claude, codex, antigravity]
 projects: []
 `;
 
-const DEFAULT_BASE_RULE = `# Base Rules
-
-- Establish the target project, requested outcome, and acceptance criteria before making changes.
-- Repository-specific instructions take precedence over Yard rules.
-- Keep verification evidence and temporary artifacts outside Git.
-`;
+const STARTER_RULES_DIR = fileURLToPath(new URL("../templates/rules", import.meta.url));
 
 export interface AttachOptions {
   id?: string;
@@ -76,10 +72,13 @@ export function cmdInit(yardDir: string): { yard: string; created: string[] } {
     created.push(rulesDir);
   }
 
-  const baseRule = join(rulesDir, "base.md");
-  if (!existsSync(baseRule)) {
-    atomicWriteFile(baseRule, DEFAULT_BASE_RULE);
-    created.push(baseRule);
+  for (const file of readdirSync(STARTER_RULES_DIR).sort()) {
+    if (!file.endsWith(".md")) continue;
+    const dest = join(rulesDir, file);
+    if (!existsSync(dest)) {
+      copyFileSync(join(STARTER_RULES_DIR, file), dest);
+      created.push(dest);
+    }
   }
 
   const stateDir = join(yardDir, "state");

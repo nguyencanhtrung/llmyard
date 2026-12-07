@@ -59,16 +59,23 @@ test("init, attach, resolve (id, path, worktree), doctor, and detach end-to-end"
     initGitRepo(repoDir);
     writeFileSync(join(repoDir, "CLAUDE.md"), "# Local Project Notes\n\nKeep me intact.\n", "utf8");
 
-    // 1. init (and idempotency)
+    // 1. init (and idempotency, including all 5 starter rules + preserving edits)
     const init1 = runCli(["init", yardDir]);
     assert.equal(init1.status, 0);
     assert.ok(existsSync(join(yardDir, "yard.yaml")));
-    assert.ok(existsSync(join(yardDir, "rules", "base.md")));
+    for (const ruleName of ["base.md", "git-workflow.md", "evidence.md", "verification.md", "review.md"]) {
+      assert.ok(existsSync(join(yardDir, "rules", ruleName)), `missing starter rule ${ruleName}`);
+    }
     assert.ok(existsSync(join(yardDir, "state")));
+
+    const baseRulePath = join(yardDir, "rules", "base.md");
+    const customBase = `${readFileSync(baseRulePath, "utf8")}\n- Custom Yard Note\n`;
+    writeFileSync(baseRulePath, customBase, "utf8");
 
     const init2 = runCli(["init", yardDir]);
     assert.equal(init2.status, 0);
     assert.deepEqual(init2.json.created, []);
+    assert.equal(readFileSync(baseRulePath, "utf8"), customBase);
 
     // Add cluster, comment, email, and simulation rule to yard.yaml
     writeFileSync(

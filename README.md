@@ -16,6 +16,7 @@
 
 ```bash
 # 1. Initialize your Yard (defaults to ~/.llmyard or $LLMYARD_HOME)
+# Ships 5 concise starter rules: base, git-workflow, evidence, verification, and review-only review
 llmyard init
 
 # 2. Attach a repository (from its main checkout)
