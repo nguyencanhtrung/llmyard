@@ -7,7 +7,7 @@
 
 **File-first, multi-project AI coding harness for Claude Code, Codex and Antigravity**
 
-[Quickstart](#quickstart) · [How it works](#how-it-works) · [CLI](#cli) · [Hooks & Sandbox](#hooks-sandbox--scope) · [Architecture](docs/ARCHITECTURE.md)
+[Quickstart](#quickstart) · [Features](#features) · [Guide](docs/GUIDE.md) · [How it works](#how-it-works) · [CLI](#cli) · [Hooks & Sandbox](#hooks-sandbox--scope) · [Architecture](docs/ARCHITECTURE.md)
 
 [![npm](https://img.shields.io/npm/v/llmyard?color=blue)](https://www.npmjs.com/package/llmyard)
 [![Node.js](https://img.shields.io/badge/node-22.18%2B%20%7C%2024%2B-blue)](https://github.com/nguyencanhtrung/llmyard/blob/main/package.json)
@@ -53,6 +53,15 @@ npx llmyard doctor
    - `state/<id>/CONTEXT.md` — durable project-wide facts (`<=150` lines).
    - `state/<id>/branches/<branch-key>.md` — active branch handoff (`<=120` lines), isolated per branch/worktree so parallel worktrees never clobber each other.
 3. **Recovery-on-Resume:** When switching providers (Claude Code ↔ Codex ↔ Antigravity) or recovering from quota/crash/compaction, `llmyard resume --path .` aggregates Yard state, Git worktree status, and the latest [`llmtop`](https://github.com/nguyencanhtrung/llmtop) session tail into a bounded packet, redacted fail-closed via `gitleaks stdin --redact`.
+
+## Features
+
+- **Multi-project Yard & domain clusters.** Route `rule_files` (`dedupe([base] + cluster.rules + project.rules)`), `wiki`, and repo-local `user.email` (closest-wins `project → cluster → yard`) from one central `yard.yaml`.
+- **Scope-split external state.** Keep `OWNER.md` (`<=60` lines), project-wide `CONTEXT.md` (`<=150` lines), and per-branch `branches/<branch-key>.md` (`<=120` lines) outside target code repositories.
+- **Crash, quota & compaction recovery (`llmyard resume`).** Always-exit-0 bounded packet (`~150` lines default, `~55` `--brief`) combining Yard state, bidirectional staleness (`+ahead/-behind` vs `HEAD`), strictly read-only Git plumbing (never touches `.git/index`), `.git/index.lock` & in-progress rebase/merge detection, `llmtop` session tail, and fail-closed `gitleaks stdin --redact` redaction.
+- **Parallel worktree & nested repo safety.** Collision-free branch keys (`detached-<basename>-<sha8>` for detached HEAD) isolate concurrent worktrees; nested clones and submodules emit `handoff: null` so they never clobber an outer project's handoff.
+- **Orphan cleanup & mechanical diagnostics (`prune` / `doctor`).** `llmyard prune` defaults to dry-run and fails closed when checkouts are unverifiable; `llmyard doctor` checks schema keys, symlink containment, committed managed blocks on `HEAD`, `state_dir` writability, line budgets, and host tools.
+- **Cross-provider onboarding.** Guided 1-command `scripts/install.sh` checks Node.js/Git, installs `llmyard` (and optionally `llmtop`), initializes `~/.llmyard`, and idempotently configures `SessionStart` hooks (Claude Code, Antigravity) and sandbox writable roots (Codex, Claude Code).
 
 ## CLI
 
@@ -128,6 +137,7 @@ Run `llmyard doctor` on a fresh machine to see which tools are installed and wha
 
 ## Documentation
 
+- [User Guide](docs/GUIDE.md) — Daily workflows, crash/quota recovery, parallel worktrees, and post-merge cleanup.
 - [Architecture (v0.2)](docs/ARCHITECTURE.md) — Core invariants, Yard layout, `yard.yaml` schema, CLI surface, and tech stack.
 
 ## License
