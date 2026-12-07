@@ -13,7 +13,7 @@ import {
 } from "./commands.js";
 import { resolveYardHome } from "./fs-utils.js";
 
-const VERSION = "0.2.0";
+const VERSION = "0.1.1";
 
 const HELP = `llmyard v${VERSION} — File-first, multi-project AI coding harness
 
