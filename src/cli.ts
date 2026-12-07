@@ -1,9 +1,19 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { cmdAttach, cmdDetach, cmdDoctor, cmdInit, cmdList, cmdResolve } from "./commands.js";
+import {
+  cmdAttach,
+  cmdDetach,
+  cmdDoctor,
+  cmdInit,
+  cmdList,
+  cmdPrune,
+  cmdResolve,
+  cmdResume,
+  formatResumeMarkdown,
+} from "./commands.js";
 import { resolveYardHome } from "./fs-utils.js";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 
 const HELP = `llmyard v${VERSION} — File-first, multi-project AI coding harness
 
@@ -12,6 +22,8 @@ Usage:
   llmyard attach <path> [--id <id>] [--cluster <name>] [--rule <name>]... [--email <addr>] [--wiki <path>] [--yard <dir>]
   llmyard detach <path|id> [--yard <dir>]
   llmyard resolve [<id> | --path <dir>] [--yard <dir>]
+  llmyard resume [--path <dir>] [--brief] [--diff] [--json] [--yard <dir>]
+  llmyard prune [<id> | --path <dir>] [--older-than <Nd>] [--apply] [--yard <dir>]
   llmyard list [--yard <dir>]
   llmyard doctor [--yard <dir>]
 
@@ -19,21 +31,42 @@ Environment:
   LLMYARD_HOME    Yard directory (default: ~/.llmyard)
 `;
 
+const CLI_OPTIONS = {
+  yard: { type: "string" },
+  id: { type: "string" },
+  cluster: { type: "string" },
+  rule: { type: "string", multiple: true },
+  email: { type: "string" },
+  wiki: { type: "string" },
+  path: { type: "string" },
+  brief: { type: "boolean" },
+  diff: { type: "boolean" },
+  json: { type: "boolean" },
+  apply: { type: "boolean" },
+  "older-than": { type: "string" },
+  help: { type: "boolean", short: "h" },
+  version: { type: "boolean", short: "v" },
+} as const;
+
+function isResumeInvocation(args: string[]): boolean {
+  try {
+    const { positionals } = parseArgs({
+      args,
+      allowPositionals: true,
+      strict: false,
+      options: CLI_OPTIONS,
+    });
+    return positionals[0] === "resume";
+  } catch {
+    return args.includes("resume");
+  }
+}
+
 function main(): void {
   const { values, positionals } = parseArgs({
     args: process.argv.slice(2),
     allowPositionals: true,
-    options: {
-      yard: { type: "string" },
-      id: { type: "string" },
-      cluster: { type: "string" },
-      rule: { type: "string", multiple: true },
-      email: { type: "string" },
-      wiki: { type: "string" },
-      path: { type: "string" },
-      help: { type: "boolean", short: "h" },
-      version: { type: "boolean", short: "v" },
-    },
+    options: CLI_OPTIONS,
   });
 
   if (values.version) {
@@ -89,6 +122,33 @@ function main(): void {
       console.log(JSON.stringify(result, null, 2));
       return;
     }
+    case "resume": {
+      const report = cmdResume(yardDir, {
+        path: values.path,
+        brief: values.brief,
+        diff: values.diff,
+      });
+      if (values.json) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log(formatResumeMarkdown(report, Boolean(values.brief)));
+      }
+      return;
+    }
+    case "prune": {
+      const id = values.id ?? positionals[1];
+      if (id && values.path) {
+        throw new Error("prune accepts either <id> or --path <dir>, not both");
+      }
+      const report = cmdPrune(yardDir, {
+        id,
+        path: values.path,
+        olderThan: values["older-than"],
+        apply: values.apply,
+      });
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
     case "list": {
       console.log(JSON.stringify(cmdList(yardDir), null, 2));
       return;
@@ -110,6 +170,10 @@ try {
   main();
 } catch (err) {
   const message = err instanceof Error ? err.message : String(err);
+  if (isResumeInvocation(process.argv.slice(2))) {
+    console.log(JSON.stringify({ error: message }));
+    process.exit(0);
+  }
   console.error(JSON.stringify({ error: message }));
   process.exit(1);
 }

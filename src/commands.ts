@@ -1,19 +1,58 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
-import { basename, join, relative, sep } from "node:path";
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMap, isSeq, YAMLSeq } from "yaml";
-import { atomicWriteFile, canonicalPath, isCommandOnPath, isPathInside } from "./fs-utils.js";
-import { getLocalGitEmail, inspectGitRepo, setLocalGitEmail } from "./git.js";
+import {
+  atomicWriteFile,
+  canonicalPath,
+  expandHome,
+  isCommandOnPath,
+  isPathInside,
+} from "./fs-utils.js";
+import {
+  branchKeyFor,
+  getLocalGitEmail,
+  inspectGitRepo,
+  inspectGitWorktreeState,
+  listLocalBranches,
+  listWorktrees,
+  readCommittedFile,
+  revListLeftRight,
+  setLocalGitEmail,
+} from "./git.js";
 import { inspectManagedBlock, removeManagedBlock, upsertManagedBlock } from "./managed-block.js";
 import {
   DEFAULT_PROVIDERS,
+  MANAGED_BLOCK_START,
   PROVIDER_ENTRYPOINTS,
+  SAFE_SLUG_RE,
   type DoctorFinding,
   type DoctorReport,
+  type GitWorktreeState,
+  type HandoffInfo,
   type ListReport,
+  type LlmtopReport,
+  type LlmtopSessionSummary,
   type ParsedProject,
   type ProjectConfig,
+  type PruneCandidate,
+  type PruneReport,
+  type RedactionReport,
   type ResolveResult,
+  type ResumeReport,
+  type SiblingWorktreeSummary,
 } from "./types.js";
 import {
   assertValidSlug,
@@ -448,10 +487,95 @@ export function cmdResolve(yardDir: string, opts: ResolveOptions): ResolveResult
   return resolveProjectConfig(yardDir, config, matched, resolvedCwd);
 }
 
+function countLines(text: string): number {
+  if (text.length === 0) return 0;
+  return text.replace(/\r?\n$/, "").split(/\r?\n/).length;
+}
+
+function isDirWritable(dir: string): boolean {
+  if (!existsSync(dir)) return false;
+  const probe = join(dir, `.probe.${process.pid}.${randomBytes(6).toString("hex")}`);
+  let created = false;
+  try {
+    writeFileSync(probe, "", "utf8");
+    created = true;
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (created) {
+      try {
+        unlinkSync(probe);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+}
+
+function findBranchHandoffs(
+  projectId: string,
+  projectAbs: string,
+  stateDir: string,
+  olderThanDays: number | null,
+): PruneCandidate[] {
+  const branchesDir = join(stateDir, "branches");
+  if (!existsSync(branchesDir)) return [];
+
+  const gitInfo = existsSync(projectAbs) ? inspectGitRepo(projectAbs) : null;
+  const branches = gitInfo ? listLocalBranches(projectAbs) : null;
+  const worktrees = gitInfo ? listWorktrees(projectAbs) : null;
+  const verifiable = gitInfo !== null && branches !== null && worktrees !== null;
+
+  const activeKeys = new Set<string>();
+  if (verifiable) {
+    for (const branch of branches) {
+      activeKeys.add(`${branchKeyFor(branch, gitInfo.toplevel)}.md`);
+    }
+    for (const wt of worktrees) {
+      activeKeys.add(`${branchKeyFor(wt.branch, wt.path)}.md`);
+    }
+  }
+
+  const now = Date.now();
+  const candidates: PruneCandidate[] = [];
+  for (const entry of readdirSync(branchesDir).sort()) {
+    if (!entry.endsWith(".md")) continue;
+    const fullPath = join(branchesDir, entry);
+    const st = lstatSync(fullPath);
+    if (!st.isFile()) continue;
+    const ageDays = Math.max(0, Math.floor((now - st.mtimeMs) / 86_400_000));
+    const isActive = activeKeys.has(entry);
+    const meetsAge = olderThanDays === null || ageDays >= olderThanDays;
+    candidates.push({
+      project_id: projectId,
+      file: fullPath,
+      branch_key: entry.slice(0, -3),
+      age_days: ageDays,
+      orphaned: verifiable && !isActive && meetsAge,
+      deleted: false,
+    });
+  }
+  return candidates;
+}
+
 /** Run read-only mechanical health checks on the Yard and attached projects. */
 export function cmdDoctor(yardDir: string): DoctorReport {
   const resolvedYard = canonicalPath(yardDir);
   const { config, findings } = loadYard(resolvedYard);
+
+  const ownerPath = join(resolvedYard, "OWNER.md");
+  if (existsSync(ownerPath)) {
+    const ownerLines = countLines(readFileSync(ownerPath, "utf8"));
+    if (ownerLines > 60) {
+      findings.push({
+        code: "owner_line_budget",
+        severity: "warning",
+        message: `OWNER.md exceeds 60 lines (${ownerLines} lines)`,
+        target: ownerPath,
+      });
+    }
+  }
 
   const baseRule = join(resolvedYard, "rules", "base.md");
   const missingRulesReported = new Set<string>();
@@ -519,7 +643,7 @@ export function cmdDoctor(yardDir: string): DoctorReport {
 
     let resolved: ResolveResult;
     try {
-      resolved = resolveProjectConfig(resolvedYard, config, project, resolvedYard);
+      resolved = resolveProjectConfig(resolvedYard, config, project, resolvedYard, null);
     } catch (err) {
       if (
         !findings.some(
@@ -589,6 +713,27 @@ export function cmdDoctor(yardDir: string): DoctorReport {
         message: `Project "${project.id}" state_dir does not exist: ${resolved.state_dir}`,
         target: resolved.state_dir,
       });
+    } else {
+      if (!isDirWritable(resolved.state_dir)) {
+        findings.push({
+          code: "state_dir_not_writable",
+          severity: "warning",
+          message: `Project "${project.id}" state_dir is not writable: ${resolved.state_dir}`,
+          target: resolved.state_dir,
+        });
+      }
+      const contextPath = join(resolved.state_dir, "CONTEXT.md");
+      if (existsSync(contextPath)) {
+        const contextLines = countLines(readFileSync(contextPath, "utf8"));
+        if (contextLines > 150) {
+          findings.push({
+            code: "context_line_budget",
+            severity: "warning",
+            message: `Project "${project.id}" CONTEXT.md exceeds 150 lines (${contextLines} lines)`,
+            target: contextPath,
+          });
+        }
+      }
     }
 
     if (resolved.wiki && !existsSync(resolved.wiki)) {
@@ -640,6 +785,46 @@ export function cmdDoctor(yardDir: string): DoctorReport {
           message: `Project "${project.id}" local git user.email is "${localEmail ?? "(unset)"}" (expected "${resolved.email}")`,
           target: resolved.path,
         });
+      }
+    }
+
+    if (gitInfo && gitInfo.headSha !== null) {
+      for (const ep of dedupeEntrypointPaths(resolved.path, entrypoints)) {
+        if (!isPathInside(ep.targetKey, resolved.path)) continue;
+        const relPath = relative(resolved.path, ep.targetKey);
+        const committed = readCommittedFile(resolved.path, relPath);
+        if (!committed || !committed.includes(MANAGED_BLOCK_START)) {
+          findings.push({
+            code: "managed_block_uncommitted",
+            severity: "warning",
+            message: `Project "${project.id}" entrypoint ${ep.filename} managed block is missing from committed HEAD`,
+            target: ep.path,
+          });
+        }
+      }
+    }
+
+    const handoffs = findBranchHandoffs(project.id, resolved.path, resolved.state_dir, null);
+    const orphanedHandoffs = handoffs.filter((h) => h.orphaned);
+    if (orphanedHandoffs.length > 0) {
+      findings.push({
+        code: "orphaned_handoffs",
+        severity: "warning",
+        message: `Project "${project.id}" has ${orphanedHandoffs.length} orphaned branch handoff(s); run "llmyard prune ${project.id} --apply"`,
+        target: join(resolved.state_dir, "branches"),
+      });
+    }
+    for (const h of handoffs) {
+      if (!h.orphaned) {
+        const lines = countLines(readFileSync(h.file, "utf8"));
+        if (lines > 120) {
+          findings.push({
+            code: "handoff_line_budget",
+            severity: "warning",
+            message: `Project "${project.id}" handoff ${basename(h.file)} exceeds 120 lines (${lines} lines)`,
+            target: h.file,
+          });
+        }
       }
     }
   }
@@ -709,5 +894,509 @@ export function cmdList(yardDir: string): ListReport {
     clusters,
     rules,
     projects,
+  };
+}
+
+export interface ResumeOptions {
+  path?: string;
+  brief?: boolean;
+  diff?: boolean;
+}
+
+export interface PruneOptions {
+  id?: string;
+  path?: string;
+  olderThan?: string;
+  apply?: boolean;
+}
+
+function readOptionalText(filePath: string | null): string | null {
+  if (!filePath || !existsSync(filePath)) return null;
+  try {
+    return readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function parseHandoffHead(content: string | null): string | null {
+  if (!content) return null;
+  let last: string | null = null;
+  for (const line of content.split(/\r?\n/)) {
+    const match = line.match(/^head:\s*([0-9a-f]{7,64})\b/i);
+    if (match) {
+      last = match[1]!;
+    }
+  }
+  return last;
+}
+
+function queryLlmtopTail(cwd: string): LlmtopReport {
+  try {
+    const out = execFileSync(
+      "llmtop",
+      ["sessions", "--cwd", cwd, "--limit", "1", "--tail", "--json"],
+      {
+        env: { ...process.env, LLMTOP_NO_SYNC: "1" },
+        timeout: 4000,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    const parsed = JSON.parse(out) as { sessions?: LlmtopSessionSummary[] };
+    const session =
+      Array.isArray(parsed.sessions) && parsed.sessions.length > 0 ? parsed.sessions[0]! : null;
+    return { available: true, reason: null, session };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { available: false, reason: message, session: null };
+  }
+}
+
+type GitleaksScanResult = "clean" | "leak" | "missing" | "error";
+
+function scanWithGitleaks(text: string): GitleaksScanResult {
+  try {
+    execFileSync("gitleaks", ["stdin", "--redact"], {
+      input: text,
+      encoding: "utf8",
+      timeout: 4000,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    return "clean";
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException & { status?: number };
+    if (e.code === "ENOENT") return "missing";
+    if (e.status === 1) return "leak";
+    return "error";
+  }
+}
+
+function applyFailClosedRedaction(
+  report: ResumeReport,
+): RedactionReport {
+  const fields: Array<{
+    name: string;
+    get: () => string | null;
+    redact: (msg: string) => void;
+  }> = [
+    {
+      name: "owner",
+      get: () => report.owner,
+      redact: (msg) => {
+        report.owner = msg;
+      },
+    },
+    {
+      name: "context",
+      get: () => report.context,
+      redact: (msg) => {
+        report.context = msg;
+      },
+    },
+    {
+      name: "handoff",
+      get: () => report.handoff.content,
+      redact: (msg) => {
+        report.handoff.content = msg;
+      },
+    },
+    {
+      name: "diff_hunks",
+      get: () => report.git?.diff_hunks ?? null,
+      redact: (msg) => {
+        if (report.git) report.git.diff_hunks = msg;
+      },
+    },
+    {
+      name: "llmtop.session.title",
+      get: () => report.llmtop.session?.title ?? null,
+      redact: (msg) => {
+        if (report.llmtop.session) report.llmtop.session.title = msg;
+      },
+    },
+    {
+      name: "llmtop.tail.last_user",
+      get: () => report.llmtop.session?.tail?.last_user ?? null,
+      redact: (msg) => {
+        if (report.llmtop.session?.tail) report.llmtop.session.tail.last_user = msg;
+      },
+    },
+    {
+      name: "llmtop.tail.last_assistant",
+      get: () => report.llmtop.session?.tail?.last_assistant ?? null,
+      redact: (msg) => {
+        if (report.llmtop.session?.tail) report.llmtop.session.tail.last_assistant = msg;
+      },
+    },
+  ];
+
+  const nonEmpty = fields.filter((f) => {
+    const val = f.get();
+    return val !== null && val.length > 0;
+  });
+
+  if (nonEmpty.length === 0) {
+    return { status: "clean", reason: null };
+  }
+
+  const combined = nonEmpty.map((f) => f.get()!).join("\n\n---\n\n");
+  const combinedResult = scanWithGitleaks(combined);
+
+  if (combinedResult === "clean") {
+    return { status: "clean", reason: null };
+  }
+
+  if (combinedResult === "missing") {
+    const msg = "[REDACTED: gitleaks unavailable]";
+    for (const f of nonEmpty) f.redact(msg);
+    return {
+      status: "unavailable",
+      reason: "gitleaks binary not found on PATH; free-text fields redacted fail-closed",
+    };
+  }
+
+  if (combinedResult === "error") {
+    const msg = "[REDACTED: gitleaks scan error]";
+    for (const f of nonEmpty) f.redact(msg);
+    return {
+      status: "error",
+      reason: "gitleaks scan failed; free-text fields redacted fail-closed",
+    };
+  }
+
+  const redactedNames: string[] = [];
+  for (const f of nonEmpty) {
+    const res = scanWithGitleaks(f.get()!);
+    if (res !== "clean") {
+      f.redact(`[REDACTED: ${res === "leak" ? "potential secret detected" : `gitleaks ${res}`}]`);
+      redactedNames.push(f.name);
+    }
+  }
+
+  if (redactedNames.length === 0) {
+    const msg = "[REDACTED: potential secret detected in combined scan]";
+    for (const f of nonEmpty) {
+      f.redact(msg);
+      redactedNames.push(f.name);
+    }
+  }
+
+  return {
+    status: "redacted",
+    reason: `gitleaks flagged potential secret(s) in: ${redactedNames.join(", ")}`,
+  };
+}
+
+/** Gather read-only project, branch handoff, Git worktree, and llmtop session state. */
+export function cmdResume(yardDir: string, opts: ResumeOptions): ResumeReport {
+  const cwd = canonicalPath(opts.path ?? process.cwd());
+  let resolved: ResolveResult | null = null;
+  let resolveError: string | null = null;
+
+  try {
+    resolved = cmdResolve(yardDir, { path: cwd });
+  } catch (err) {
+    resolveError = err instanceof Error ? err.message : String(err);
+  }
+
+  const gitInfo = inspectGitRepo(cwd);
+  const writable = resolved ? isDirWritable(resolved.state_dir) : false;
+
+  const ownerPath = resolved?.owner_file ?? (existsSync(join(yardDir, "OWNER.md")) ? join(yardDir, "OWNER.md") : null);
+  const owner = readOptionalText(ownerPath);
+  const context = resolved ? readOptionalText(join(resolved.state_dir, "CONTEXT.md")) : null;
+
+  const handoffPath = resolved?.handoff ?? null;
+  const handoffContent = readOptionalText(handoffPath);
+  const handoffExists = handoffPath !== null && existsSync(handoffPath);
+  const handoffHead = parseHandoffHead(handoffContent);
+  const counts =
+    gitInfo && handoffHead && gitInfo.headSha
+      ? revListLeftRight(gitInfo.toplevel, handoffHead)
+      : null;
+  const stale = Boolean(
+    handoffHead &&
+      gitInfo?.headSha &&
+      (counts === null || counts.ahead > 0 || counts.behind > 0),
+  );
+  const ageSeconds = handoffExists
+    ? Math.max(0, Math.floor((Date.now() - statSync(handoffPath!).mtimeMs) / 1000))
+    : null;
+
+  const handoff: HandoffInfo = {
+    path: handoffPath,
+    exists: handoffExists,
+    content: handoffContent,
+    handoff_head: handoffHead,
+    commits_since: counts ? counts.ahead : null,
+    commits_behind: counts ? counts.behind : null,
+    stale,
+    age_seconds: ageSeconds,
+  };
+
+  let git: GitWorktreeState | null = null;
+  const siblingWorktrees: SiblingWorktreeSummary[] = [];
+  if (gitInfo) {
+    const rawState = inspectGitWorktreeState(cwd, gitInfo.gitDir, Boolean(opts.diff));
+    git = {
+      toplevel: gitInfo.toplevel,
+      git_dir: gitInfo.gitDir,
+      common_dir: gitInfo.commonDir,
+      is_linked_worktree: gitInfo.isLinkedWorktree,
+      branch: gitInfo.branch,
+      head_sha: gitInfo.headSha,
+      status_lines: rawState.statusLines,
+      diff_stat_staged: rawState.diffStatStaged,
+      diff_stat_unstaged: rawState.diffStatUnstaged,
+      diff_hunks: rawState.diffHunks,
+      recent_log: rawState.recentLog,
+      stash_count: rawState.stashCount,
+      in_progress_ops: rawState.inProgressOps,
+      index_lock: rawState.indexLock,
+      worktrees: rawState.worktrees,
+    };
+
+    for (const wt of rawState.worktrees) {
+      if (wt.path === gitInfo.toplevel) continue;
+      const wtHandoffPath =
+        resolved && resolved.handoff !== null
+          ? join(resolved.state_dir, "branches", `${branchKeyFor(wt.branch, wt.path)}.md`)
+          : null;
+      const wtExists = wtHandoffPath !== null && existsSync(wtHandoffPath);
+      siblingWorktrees.push({
+        path: wt.path,
+        branch: wt.branch,
+        head: wt.head,
+        handoff: wtExists ? wtHandoffPath : null,
+        handoff_age_seconds: wtExists
+          ? Math.max(0, Math.floor((Date.now() - statSync(wtHandoffPath!).mtimeMs) / 1000))
+          : null,
+      });
+    }
+  }
+
+  const llmtop = queryLlmtopTail(gitInfo?.toplevel ?? cwd);
+
+  const report: ResumeReport = {
+    cwd,
+    resolved,
+    resolve_error: resolveError,
+    writable,
+    owner,
+    context,
+    handoff,
+    git,
+    sibling_worktrees: siblingWorktrees,
+    llmtop,
+    redaction: { status: "clean", reason: null },
+  };
+
+  report.redaction = applyFailClosedRedaction(report);
+  return report;
+}
+
+function capLines(text: string, maxLines: number): string[] {
+  const lines = text.trimEnd().split(/\r?\n/);
+  if (lines.length > maxLines) {
+    return [...lines.slice(0, maxLines), `... (${lines.length - maxLines} more lines)`];
+  }
+  return lines;
+}
+
+function capHeadAndTail(text: string, maxLines: number, tailLines = 4): string[] {
+  const lines = text.trimEnd().split(/\r?\n/);
+  if (lines.length <= maxLines) {
+    return lines;
+  }
+  const headCount = Math.max(0, maxLines - tailLines - 1);
+  const tail = tailLines > 0 ? lines.slice(-tailLines) : [];
+  const omitted = lines.length - headCount - tail.length;
+  return [...lines.slice(0, headCount), `... (${omitted} lines omitted)`, ...tail];
+}
+
+function pushTruncatedBlock(
+  out: string[],
+  title: string,
+  text: string | null,
+  maxBodyLines: number,
+): void {
+  if (!text) return;
+  out.push(`## ${title}`);
+  out.push(...capLines(text, maxBodyLines));
+}
+
+function formatStaleNote(handoff: HandoffInfo): string {
+  if (!handoff.stale) return "";
+  const ahead = handoff.commits_since;
+  const behind = handoff.commits_behind;
+  const delta =
+    ahead !== null || behind !== null ? `+${ahead ?? "?"}/-${behind ?? "?"}` : "unresolvable";
+  return ` [STALE: ${delta} since ${handoff.handoff_head}]`;
+}
+
+/** Format a ResumeReport into compact Markdown capped to ~150 lines (~55 for --brief). */
+export function formatResumeMarkdown(report: ResumeReport, brief: boolean): string {
+  const maxLines = brief ? 55 : 150;
+  const out: string[] = [];
+
+  const title = report.resolved ? `${report.resolved.id}` : "unregistered";
+  const branchLabel = report.git?.branch ?? (report.git ? "detached" : "no-git");
+  const headLabel = report.git?.head_sha ?? "unborn";
+  out.push(`# llmyard resume (${title} · ${branchLabel} @ ${headLabel})`);
+  out.push(`- cwd: ${report.cwd}`);
+
+  if (report.resolved) {
+    out.push(`- state_dir: ${report.resolved.state_dir} (writable: ${report.writable})`);
+    out.push(`- rule_files: ${report.resolved.rule_files.join(", ")}`);
+    if (report.resolved.handoff) {
+      out.push(`- handoff: ${report.resolved.handoff}${formatStaleNote(report.handoff)}`);
+    } else if (report.git !== null) {
+      out.push("- handoff: none (nested repo; not tracked)");
+    }
+    if (report.resolved.wiki) out.push(`- wiki: ${report.resolved.wiki}`);
+  } else if (report.resolve_error) {
+    out.push(`- resolve_error: ${report.resolve_error}`);
+  }
+
+  if (report.redaction.status !== "clean") {
+    out.push(`- redaction: ${report.redaction.status} (${report.redaction.reason ?? "redacted"})`);
+  }
+
+  if (report.git) {
+    const warnings: string[] = [];
+    if (report.git.index_lock) warnings.push("index.lock present");
+    if (report.git.in_progress_ops.length > 0) {
+      warnings.push(`in-progress: ${report.git.in_progress_ops.join(", ")}`);
+    }
+    if (report.git.stash_count > 0) warnings.push(`stashes: ${report.git.stash_count}`);
+    if (warnings.length > 0) {
+      out.push(`- git_alerts: ${warnings.join(" | ")}`);
+    }
+  }
+
+  if (report.handoff.content) {
+    out.push("## Branch Handoff");
+    out.push(...capHeadAndTail(report.handoff.content, brief ? 12 : 35, brief ? 3 : 5));
+  }
+  pushTruncatedBlock(out, "Context", report.context, brief ? 10 : 30);
+  pushTruncatedBlock(out, "Owner", report.owner, brief ? 6 : 20);
+
+  if (report.git) {
+    if (report.git.status_lines.length > 0) {
+      out.push("## Git Status");
+      const statusCap = brief ? 8 : 12;
+      out.push(...report.git.status_lines.slice(0, statusCap));
+      if (report.git.status_lines.length > statusCap) {
+        out.push(`... (${report.git.status_lines.length - statusCap} more status lines)`);
+      }
+    }
+
+    if (!brief && report.git.recent_log.length > 0) {
+      out.push("## Recent Commits");
+      out.push(...report.git.recent_log.slice(0, 5));
+    }
+
+    if (!brief && (report.git.diff_stat_staged || report.git.diff_stat_unstaged)) {
+      out.push("## Diff Stat");
+      if (report.git.diff_stat_staged) {
+        out.push("Staged:", ...capLines(report.git.diff_stat_staged, 8));
+      }
+      if (report.git.diff_stat_unstaged) {
+        out.push("Unstaged:", ...capLines(report.git.diff_stat_unstaged, 8));
+      }
+    }
+  }
+
+  if (report.sibling_worktrees.length > 0) {
+    out.push("## Sibling Worktrees");
+    const wtCap = brief ? 3 : 6;
+    for (const wt of report.sibling_worktrees.slice(0, wtCap)) {
+      const age = wt.handoff_age_seconds !== null ? ` (handoff ${wt.handoff_age_seconds}s ago)` : "";
+      out.push(`- ${wt.branch ?? "detached"} @ ${wt.path}${age}`);
+    }
+    if (report.sibling_worktrees.length > wtCap) {
+      out.push(`... (${report.sibling_worktrees.length - wtCap} more worktrees)`);
+    }
+  }
+
+  if (report.llmtop.available && report.llmtop.session) {
+    const s = report.llmtop.session;
+    const tailCap = brief ? 4 : 8;
+    out.push(`## Last Session (${s.provider} · ${s.id})`);
+    if (s.tail?.last_user) {
+      const userLines = capLines(s.tail.last_user.slice(0, brief ? 160 : 400), tailCap);
+      out.push(`- user: ${userLines[0]}`, ...userLines.slice(1));
+    }
+    if (s.tail?.last_assistant) {
+      const assistantLines = capLines(s.tail.last_assistant.slice(0, brief ? 200 : 500), tailCap);
+      out.push(`- assistant: ${assistantLines[0]}`, ...assistantLines.slice(1));
+    }
+  } else if (report.llmtop.reason) {
+    const firstLine =
+      report.llmtop.reason
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l.length > 0) ?? "";
+    const compact = firstLine.length > 160 ? `${firstLine.slice(0, 157)}...` : firstLine;
+    out.push(`- llmtop: unavailable (${compact})`);
+  }
+
+  if (report.git?.diff_hunks) {
+    pushTruncatedBlock(out, "Diff Hunks", report.git.diff_hunks, brief ? 10 : 30);
+  }
+
+  const lines = out.join("\n").split("\n");
+  if (lines.length > maxLines) {
+    return `${lines.slice(0, maxLines - 1).join("\n")}\n... (truncated to ${maxLines} lines)`;
+  }
+  return lines.join("\n");
+}
+
+function parseOlderThanDays(raw?: string): number | null {
+  if (raw === undefined) return null;
+  const match = raw.match(/^(\d+)d$/);
+  if (!match) {
+    throw new Error(`Invalid --older-than value "${raw}": expected <N>d (e.g. 7d)`);
+  }
+  return Number.parseInt(match[1]!, 10);
+}
+
+/** List or delete orphaned branch handoff files in state/<id>/branches/. */
+export function cmdPrune(yardDir: string, opts: PruneOptions): PruneReport {
+  const resolvedYard = canonicalPath(yardDir);
+  const { config } = loadYard(resolvedYard);
+  const olderThanDays = parseOlderThanDays(opts.olderThan);
+  const apply = Boolean(opts.apply);
+
+  let targetProjects = config.projects ?? [];
+  if (opts.id || opts.path) {
+    const resolved = cmdResolve(resolvedYard, { id: opts.id, path: opts.path });
+    targetProjects = targetProjects.filter((p) => p.id === resolved.id);
+  }
+
+  const candidates: PruneCandidate[] = [];
+  for (const project of targetProjects) {
+    if (!SAFE_SLUG_RE.test(project.id)) continue;
+    const projectAbs = resolveYardRelative(resolvedYard, project.path);
+    const stateDir = join(resolvedYard, "state", project.id);
+    const found = findBranchHandoffs(project.id, projectAbs, stateDir, olderThanDays);
+    for (const c of found) {
+      if (c.orphaned && apply) {
+        unlinkSync(c.file);
+        c.deleted = true;
+      }
+      candidates.push(c);
+    }
+  }
+
+  return {
+    yard: resolvedYard,
+    applied: apply,
+    older_than_days: olderThanDays,
+    scanned: candidates.length,
+    orphaned: candidates.filter((c) => c.orphaned).length,
+    deleted: candidates.filter((c) => c.deleted).length,
+    candidates,
   };
 }

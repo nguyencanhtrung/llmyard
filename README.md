@@ -2,15 +2,16 @@
 
 **File-first, multi-project AI coding harness for Claude Code, Codex, Antigravity, and any Markdown-aware coding agent.**
 
-> **Status:** `v0.1.0` CLI core implemented (`Node.js ^22.18.0 || >=24.0.0`).
+> **Status:** `v0.2.0` CLI (`Node.js ^22.18.0 || >=24.0.0`) — cross-provider context sharing & crash recovery.
 > Part of a clean, UNIX-style companion trio: **`llmyard`** (rules, state & routing) · [`llmtop`](https://github.com/nguyencanhtrung/llmtop) (usage & transcript queries) · **Worktrunk (`wt`)** (fast Git worktrees).
 
 ## Why `llmyard`?
 
 - **Multi-project Yard:** One central `yard.yaml` (`$LLMYARD_HOME`, default `~/.llmyard`) routes rules, Git identity, state, and domain wikis across repositories and Git worktrees.
-- **Clean code repositories:** All AI state (`CONTEXT.md`, `JOURNAL.md`, `HANDOFF.md`, `memory/`) lives in `<yard>/state/<project-id>/`—never polluting target repos or breaking worktrees.
+- **Clean code repositories:** All AI state (`OWNER.md`, `CONTEXT.md`, `branches/<branch-key>.md`) lives in `<yard>/`—never polluting target repos or breaking worktrees.
+- **Crash recovery & cross-provider handoff:** `llmyard resume --path .` assembles project rules, `OWNER.md`, `CONTEXT.md`, branch handoff, Git worktree state, and `llmtop` session tail with fail-closed Gitleaks redaction.
 - **Cluster isolation:** Group projects by domain (`clusters`) so each repository receives only its relevant rules and `wiki` path.
-- **Non-destructive attach/detach:** Inserts a small, path-free managed block (`<!-- llmyard:start/end -->`) that works across every worktree via `llmyard resolve --path .`—zero lock-in.
+- **Non-destructive attach/detach:** Inserts a small, path-free managed block (`<!-- llmyard:start/end -->`) that works across every worktree via `llmyard resume --path .`—zero lock-in.
 
 ## Quickstart
 
@@ -22,18 +23,42 @@ llmyard init
 # 2. Attach a repository (from its main checkout)
 llmyard attach ../my-app --rule git-workflow --rule evidence --rule verification
 
-# 3. Resolve rules, state_dir, wiki, and email from any checkout or Git worktree
+# 3. Resume context & crash-recovery state from any checkout or Git worktree
+llmyard resume --path . [--brief] [--diff] [--json]
+
+# 4. Resolve rules, state_dir, branch, handoff, owner_file, wiki, and email
 llmyard resolve --path .
 
-# 4. List configured clusters, available rules, and attached projects
+# 5. Clean up orphaned branch handoffs (dry-run by default; pass --apply to delete)
+llmyard prune [--older-than 7d] [--apply]
+
+# 6. List configured clusters, available rules, and attached projects
 llmyard list
 
-# 5. Run mechanical health checks across the Yard
+# 7. Run mechanical health checks across the Yard
 llmyard doctor
 
-# 6. Detach cleanly when needed (preserves state/<id>/)
+# 8. Detach cleanly when needed (preserves state/<id>/)
 llmyard detach my-app
 ```
+
+## Hooks, Sandbox & Scope
+
+- **Claude `SessionStart` hook (`~/.claude/settings.json`):**
+  ```json
+  {
+    "hooks": {
+      "SessionStart": [
+        {
+          "matcher": "startup|resume|compact",
+          "hooks": [{ "type": "command", "command": "llmyard resume --path . --brief" }]
+        }
+      ]
+    }
+  }
+  ```
+- **Sandbox writable roots:** Grant write access to `~/.llmyard/state` in Codex (`sandbox_workspace_write.writable_roots = ["~/.llmyard/state"]` in `~/.codex/config.toml`) or Claude Code (`permissions.additionalDirectories`).
+- **Single-machine vs multi-machine:** `llmyard` is designed for single-machine local-first workflows (`~/.llmyard`, local `git`, local `llmtop`). Multi-machine sharing requires syncing `<yard>/` (excluding secrets) or committing durable facts to the repository.
 
 ## Requirements & Recommended Tools
 

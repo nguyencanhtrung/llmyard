@@ -18,7 +18,7 @@ Run from the **primary checkout** only after confirming the merge is on `<defaul
 1. Remove linked worktree(s): `wt -C <main> remove <branch>` or `git -C <main> worktree remove <path>` (never `--force` on dirty worktrees), then `git -C <main> worktree prune`.
 2. Delete local branch: `git -C <main> branch -d <branch>` (use `-D` only after confirming a squash/rebase merge on the remote).
 3. Delete remote branch only with explicit authorization (if pushed and not auto-deleted): `git -C <main> push origin --delete <branch>` and `git -C <main> fetch origin --prune`.
-4. Fast-forward primary checkout (when clean on `<default>`): `git -C <main> pull --ff-only`.
+4. Promote durable facts from the branch handoff into `state_dir/CONTEXT.md`, remove the merged branch handoff (or run `llmyard prune --apply`), and fast-forward primary checkout (when clean on `<default>`): `git -C <main> pull --ff-only`.
 
 ## Guardrails
 - Clean up only the just-merged branch. Never delete the default branch or unrelated worktrees. Delete unmerged branches or dirty worktrees only with explicit approval.

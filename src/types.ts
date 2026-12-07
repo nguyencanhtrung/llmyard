@@ -9,7 +9,7 @@ export const DEFAULT_PROVIDERS = ["claude", "codex", "antigravity"] as const;
 export const MANAGED_BLOCK_START = "<!-- llmyard:start -->";
 export const MANAGED_BLOCK_END = "<!-- llmyard:end -->";
 export const MANAGED_BLOCK = `${MANAGED_BLOCK_START}
-If \`llmyard\` is installed, run \`llmyard resolve --path .\` and read its \`rule_files\` and \`state_dir/CONTEXT.md\` before work. This repository's own instructions take precedence.
+Before work, run \`llmyard resume --path .\` (if missing, run \`git status\` and \`git log -5\` and report that \`llmyard\` is unavailable). Read its \`rule_files\` and update its \`handoff\` file after the plan is agreed, after each commit, after each user correction, and before risky or long steps. This repository's own instructions take precedence.
 ${MANAGED_BLOCK_END}`;
 
 export const YARD_KEYS = new Set(["version", "providers", "email", "clusters", "projects"]);
@@ -53,6 +53,116 @@ export interface ResolveResult {
   state_dir: string;
   wiki: string | null;
   email: string | null;
+  branch: string | null;
+  handoff: string | null;
+  owner_file: string | null;
+}
+
+export interface GitWorktreeEntry {
+  path: string;
+  branch: string | null;
+  head: string | null;
+}
+
+export interface SiblingWorktreeSummary {
+  path: string;
+  branch: string | null;
+  head: string | null;
+  handoff: string | null;
+  handoff_age_seconds: number | null;
+}
+
+export interface GitWorktreeState {
+  toplevel: string;
+  git_dir: string;
+  common_dir: string;
+  is_linked_worktree: boolean;
+  branch: string | null;
+  head_sha: string | null;
+  status_lines: string[];
+  diff_stat_staged: string | null;
+  diff_stat_unstaged: string | null;
+  diff_hunks: string | null;
+  recent_log: string[];
+  stash_count: number;
+  in_progress_ops: string[];
+  index_lock: boolean;
+  worktrees: GitWorktreeEntry[];
+}
+
+export interface LlmtopTail {
+  last_user: string | null;
+  last_assistant: string | null;
+}
+
+export interface LlmtopSessionSummary {
+  id: string;
+  provider: string;
+  source?: string;
+  cwd: string;
+  project?: string;
+  project_id?: string;
+  title?: string | null;
+  first_ts?: string | null;
+  last_ts?: string | null;
+  lines?: number;
+  compactions?: number;
+  tail: LlmtopTail | null;
+}
+
+export interface LlmtopReport {
+  available: boolean;
+  reason: string | null;
+  session: LlmtopSessionSummary | null;
+}
+
+export interface RedactionReport {
+  status: "clean" | "redacted" | "unavailable" | "error";
+  reason: string | null;
+}
+
+export interface HandoffInfo {
+  path: string | null;
+  exists: boolean;
+  content: string | null;
+  handoff_head: string | null;
+  commits_since: number | null;
+  commits_behind: number | null;
+  stale: boolean;
+  age_seconds: number | null;
+}
+
+export interface ResumeReport {
+  cwd: string;
+  resolved: ResolveResult | null;
+  resolve_error: string | null;
+  writable: boolean;
+  owner: string | null;
+  context: string | null;
+  handoff: HandoffInfo;
+  git: GitWorktreeState | null;
+  sibling_worktrees: SiblingWorktreeSummary[];
+  llmtop: LlmtopReport;
+  redaction: RedactionReport;
+}
+
+export interface PruneCandidate {
+  project_id: string;
+  file: string;
+  branch_key: string;
+  age_days: number;
+  orphaned: boolean;
+  deleted: boolean;
+}
+
+export interface PruneReport {
+  yard: string;
+  applied: boolean;
+  older_than_days: number | null;
+  scanned: number;
+  orphaned: number;
+  deleted: number;
+  candidates: PruneCandidate[];
 }
 
 export interface DoctorFinding {

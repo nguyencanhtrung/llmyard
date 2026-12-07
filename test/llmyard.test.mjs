@@ -9,13 +9,16 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { branchKeyFor } from "../dist/git.js";
 
 const CLI = resolve("dist/cli.js");
 
@@ -43,7 +46,13 @@ function runCli(args, env = {}, cwd = undefined) {
     }
     return { status: err.status ?? 1, stdout: errStdout, stderr, json };
   }
-  return { status: 0, stdout, json: JSON.parse(stdout) };
+  let json = null;
+  try {
+    json = JSON.parse(stdout);
+  } catch {
+    // non-JSON output (e.g. markdown)
+  }
+  return { status: 0, stdout, json };
 }
 
 function initGitRepo(dir) {
@@ -151,15 +160,25 @@ projects: []
     const resolvedWt = runCli(["resolve", "--path", worktreeDir], env);
     assert.equal(resolvedWt.status, 0);
     assert.deepEqual(Object.keys(resolvedWt.json).sort(), [
+      "branch",
       "cluster",
       "cwd",
       "email",
+      "handoff",
       "id",
+      "owner_file",
       "path",
       "rule_files",
       "state_dir",
       "wiki",
     ]);
+    assert.equal(resolvedWt.json.branch, "feat/x");
+    assert.equal(
+      resolvedWt.json.handoff,
+      join(yardDir, "state", "flight-control", "branches", "feat__x.md"),
+    );
+    assert.equal(resolvedWt.json.owner_file, null);
+    assert.match(readFileSync(join(repoDir, "CLAUDE.md"), "utf8"), /llmyard resume --path \./);
     assert.equal(resolvedWt.json.id, "flight-control");
     assert.equal(resolvedWt.json.cwd, worktreeDir);
     assert.equal(resolvedWt.json.path, repoDir);
@@ -756,4 +775,759 @@ projects:
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("resolve handles owner_file, parallel worktrees, collision-free branch keys, and detached HEAD", () => {
+  const root = makeTempRoot("llmyard-v2-resolve-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    const wt1 = join(root, "wt-feat-x");
+    const wt2 = join(root, "wt-feat__x");
+    const wtDetached = join(root, "wt-detached");
+    initGitRepo(repoDir);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    writeFileSync(join(yardDir, "OWNER.md"), "# Owner\n- Prefer TypeScript.\n", "utf8");
+    const env = { LLMYARD_HOME: yardDir };
+    assert.equal(runCli(["attach", repoDir], env).status, 0);
+
+    execFileSync("git", ["worktree", "add", "-b", "feat/x", wt1, "main"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["worktree", "add", "-b", "feat__x", wt2, "main"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["worktree", "add", "--detach", wtDetached, "main"], { cwd: repoDir, stdio: "ignore" });
+
+    const r1 = runCli(["resolve", "--path", wt1], env);
+    const r2 = runCli(["resolve", "--path", wt2], env);
+    const rDet = runCli(["resolve", "--path", wtDetached], env);
+
+    assert.equal(r1.status, 0);
+    assert.equal(r1.json.owner_file, join(yardDir, "OWNER.md"));
+    assert.equal(r1.json.branch, "feat/x");
+    assert.equal(r1.json.handoff, join(yardDir, "state", "app", "branches", "feat__x.md"));
+
+    assert.equal(r2.status, 0);
+    assert.equal(r2.json.branch, "feat__x");
+    assert.notEqual(r2.json.handoff, r1.json.handoff);
+    assert.match(r2.json.handoff, /branches\/feat__x-[0-9a-f]{8}\.md$/);
+
+    assert.equal(rDet.status, 0);
+    assert.equal(rDet.json.branch, null);
+    assert.match(rDet.json.handoff, /branches\/detached-wt-detached-[0-9a-f]{8}\.md$/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("resume covers normal, brief, json, unregistered fallback, staleness, locks, mock llmtop, and fail-closed gitleaks", () => {
+  const root = makeTempRoot("llmyard-v2-resume-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    const wtSibling = join(root, "wt-sibling");
+    const unregDir = join(root, "unregistered");
+    const binClean = join(root, "bin-clean");
+    const binNoGitleaks = join(root, "bin-no-gitleaks");
+    mkdirSync(binClean, { recursive: true });
+    mkdirSync(binNoGitleaks, { recursive: true });
+
+    initGitRepo(repoDir);
+    initGitRepo(unregDir);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    writeFileSync(join(yardDir, "OWNER.md"), "# Owner\n- Be concise.\n", "utf8");
+    const envBase = { LLMYARD_HOME: yardDir };
+    assert.equal(runCli(["attach", repoDir], envBase).status, 0);
+
+    // Create sibling worktree with a handoff file
+    execFileSync("git", ["worktree", "add", "-b", "feat/sib", wtSibling, "main"], { cwd: repoDir, stdio: "ignore" });
+    const branchesDir = join(yardDir, "state", "app", "branches");
+    mkdirSync(branchesDir, { recursive: true });
+    writeFileSync(join(branchesDir, "feat__sib.md"), "# Sibling\nhead: deadbee\n", "utf8");
+
+    // Create main handoff pointing to initial HEAD, then make a new commit so handoff becomes stale
+    const initialSha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+    writeFileSync(join(yardDir, "state", "app", "CONTEXT.md"), "# Context\nLine 1\n", "utf8");
+    writeFileSync(join(branchesDir, "main.md"), `# Main Handoff\nWorking on feature.\n\nhead: ${initialSha}\n`, "utf8");
+    writeFileSync(join(repoDir, "file.txt"), "change\n", "utf8");
+    execFileSync("git", ["add", "file.txt"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "second"], { cwd: repoDir, stdio: "ignore" });
+    writeFileSync(join(repoDir, "file.txt"), "unstaged change\n", "utf8");
+
+    // Simulate .git/index.lock and MERGE_HEAD (must be reported, NEVER deleted)
+    const gitDir = execFileSync("git", ["rev-parse", "--git-dir"], { cwd: repoDir, encoding: "utf8" }).trim();
+    const absGitDir = resolve(repoDir, gitDir);
+    writeFileSync(join(absGitDir, "index.lock"), "", "utf8");
+    writeFileSync(join(absGitDir, "MERGE_HEAD"), "0".repeat(40) + "\n", "utf8");
+
+    // Mock llmtop + clean gitleaks in binClean
+    const mockLlmtop = `#!${process.execPath}
+if (process.env.LLMTOP_NO_SYNC !== "1") process.exit(2);
+console.log(JSON.stringify({
+  cwd: process.argv[process.argv.indexOf("--cwd") + 1],
+  sessions: [{
+    id: "sess-123",
+    provider: "claude",
+    cwd: process.cwd(),
+    tail: { last_user: "fix bug", last_assistant: "working on it" }
+  }]
+}));
+`;
+    const mockGitleaksClean = `#!${process.execPath}
+let data = "";
+process.stdin.on("data", (c) => data += c);
+process.stdin.on("end", () => {
+  if (data.includes("SECRET_TOKEN_XYZ")) process.exit(1);
+  process.exit(0);
+});
+`;
+    writeFileSync(join(binClean, "llmtop"), mockLlmtop, "utf8");
+    writeFileSync(join(binClean, "gitleaks"), mockGitleaksClean, "utf8");
+    chmodSync(join(binClean, "llmtop"), 0o755);
+    chmodSync(join(binClean, "gitleaks"), 0o755);
+
+    // Symlink git into binClean and binNoGitleaks so git still works without system PATH
+    const sysGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    symlinkSync(sysGit, join(binClean, "git"));
+    symlinkSync(sysGit, join(binNoGitleaks, "git"));
+
+    const envClean = { LLMYARD_HOME: yardDir, PATH: binClean };
+    const resJson = runCli(["resume", "--path", repoDir, "--diff", "--json"], envClean);
+    assert.equal(resJson.status, 0);
+    assert.equal(resJson.json.resolved.id, "app");
+    assert.equal(resJson.json.writable, true);
+    assert.equal(resJson.json.handoff.stale, true);
+    assert.equal(resJson.json.handoff.commits_since, 1);
+    assert.equal(resJson.json.git.index_lock, true);
+    assert.equal(existsSync(join(absGitDir, "index.lock")), true);
+    assert.ok(resJson.json.git.in_progress_ops.includes("MERGE_HEAD"));
+    assert.match(resJson.json.git.diff_hunks, /unstaged change/);
+    assert.equal(resJson.json.sibling_worktrees.length, 1);
+    assert.equal(resJson.json.sibling_worktrees[0].branch, "feat/sib");
+    assert.equal(resJson.json.llmtop.available, true);
+    assert.equal(resJson.json.llmtop.session.id, "sess-123");
+    assert.equal(resJson.json.redaction.status, "clean");
+
+    // Normal markdown & --brief markdown line caps
+    const resMd = runCli(["resume", "--path", repoDir], envClean);
+    assert.equal(resMd.status, 0);
+    assert.ok(resMd.stdout.split("\n").length <= 150);
+    assert.match(resMd.stdout, /llmyard resume/);
+
+    const resBrief = runCli(["resume", "--path", repoDir, "--brief"], envClean);
+    assert.equal(resBrief.status, 0);
+    assert.ok(resBrief.stdout.split("\n").length <= 55);
+
+    // Unregistered repo still exits 0 with git fallback
+    const resUnreg = runCli(["resume", "--path", unregDir, "--json"], envClean);
+    assert.equal(resUnreg.status, 0);
+    assert.equal(resUnreg.json.resolved, null);
+    assert.match(resUnreg.json.resolve_error, /No registered project/);
+    assert.equal(resUnreg.json.git.branch, "main");
+
+    // Fail-closed when gitleaks is missing from PATH
+    const resNoGl = runCli(["resume", "--path", repoDir, "--json"], {
+      LLMYARD_HOME: yardDir,
+      PATH: binNoGitleaks,
+    });
+    assert.equal(resNoGl.status, 0);
+    assert.equal(resNoGl.json.redaction.status, "unavailable");
+    assert.match(resNoGl.json.owner, /REDACTED/);
+    assert.match(resNoGl.json.context, /REDACTED/);
+    assert.match(resNoGl.json.handoff.content, /REDACTED/);
+
+    // Fail-closed when gitleaks detects a secret in handoff
+    writeFileSync(join(branchesDir, "main.md"), "leak=SECRET_TOKEN_XYZ\nhead: " + initialSha + "\n", "utf8");
+    const resLeak = runCli(["resume", "--path", repoDir, "--json"], envClean);
+    assert.equal(resLeak.status, 0);
+    assert.equal(resLeak.json.redaction.status, "redacted");
+    assert.match(resLeak.json.handoff.content, /REDACTED/);
+    assert.doesNotMatch(resLeak.json.handoff.content, /SECRET_TOKEN_XYZ/);
+    // Clean fields remain intact
+    assert.match(resLeak.json.owner, /Be concise/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("prune dry-run vs --apply, active branch/worktree retention, --older-than, and doctor v0.2 warnings", () => {
+  const root = makeTempRoot("llmyard-v2-prune-doctor-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    const wtDetached = join(root, "wt-det");
+    initGitRepo(repoDir);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    const env = { LLMYARD_HOME: yardDir };
+    assert.equal(runCli(["attach", repoDir], env).status, 0);
+    execFileSync("git", ["worktree", "add", "--detach", wtDetached, "main"], { cwd: repoDir, stdio: "ignore" });
+
+    const branchesDir = join(yardDir, "state", "app", "branches");
+    mkdirSync(branchesDir, { recursive: true });
+    // Active branch & active detached worktree
+    const detResolve = runCli(["resolve", "--path", wtDetached], env);
+    assert.equal(detResolve.status, 0);
+    const detachedHandoff = detResolve.json.handoff;
+    writeFileSync(join(branchesDir, "main.md"), "# main\n", "utf8");
+    writeFileSync(detachedHandoff, "# detached\n", "utf8");
+    // Orphaned recent and orphaned old
+    const orphanRecent = join(branchesDir, "old-feat.md");
+    const orphanOld = join(branchesDir, "ancient-feat.md");
+    writeFileSync(orphanRecent, "# recent orphan\n", "utf8");
+    writeFileSync(orphanOld, "# ancient orphan\n", "utf8");
+    const tenDaysAgo = new Date(Date.now() - 10 * 86_400_000);
+    utimesSync(orphanOld, tenDaysAgo, tenDaysAgo);
+
+    // Budget warnings in doctor
+    writeFileSync(join(yardDir, "OWNER.md"), "line\n".repeat(65), "utf8");
+    writeFileSync(join(yardDir, "state", "app", "CONTEXT.md"), "line\n".repeat(155), "utf8");
+    writeFileSync(join(branchesDir, "main.md"), "line\n".repeat(125), "utf8");
+
+    const docWarn = runCli(["doctor"], env);
+    assert.equal(docWarn.status, 0);
+    const codes = new Set(docWarn.json.findings.map((f) => f.code));
+    assert.ok(codes.has("managed_block_uncommitted"));
+    assert.ok(codes.has("orphaned_handoffs"));
+    assert.ok(codes.has("owner_line_budget"));
+    assert.ok(codes.has("context_line_budget"));
+    assert.ok(codes.has("handoff_line_budget"));
+
+    // Prune dry-run with --older-than 7d
+    const dry = runCli(["prune", "app", "--older-than", "7d"], env);
+    assert.equal(dry.status, 0);
+    assert.equal(dry.json.applied, false);
+    assert.equal(dry.json.orphaned, 1);
+    assert.equal(dry.json.deleted, 0);
+    assert.equal(existsSync(orphanOld), true);
+
+    // Prune --apply with --older-than 7d deletes only ancient-feat.md
+    const applied7d = runCli(["prune", "app", "--older-than", "7d", "--apply"], env);
+    assert.equal(applied7d.status, 0);
+    assert.equal(applied7d.json.deleted, 1);
+    assert.equal(existsSync(orphanOld), false);
+    assert.equal(existsSync(orphanRecent), true);
+    assert.equal(existsSync(join(branchesDir, "main.md")), true);
+    assert.equal(existsSync(detachedHandoff), true);
+
+    // Prune --apply without --older-than deletes remaining orphan, keeps active
+    const appliedAll = runCli(["prune", "--path", repoDir, "--apply"], env);
+    assert.equal(appliedAll.status, 0);
+    assert.equal(appliedAll.json.deleted, 1);
+    assert.equal(existsSync(orphanRecent), false);
+    assert.equal(existsSync(join(branchesDir, "main.md")), true);
+    assert.equal(existsSync(detachedHandoff), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("prune and doctor fail-closed when checkout is missing or slug is invalid", () => {
+  const root = makeTempRoot("llmyard-r1-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    const movedDir = join(root, "app-moved");
+    initGitRepo(repoDir);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    const env = { LLMYARD_HOME: yardDir };
+    assert.equal(runCli(["attach", repoDir], env).status, 0);
+
+    const branchesDir = join(yardDir, "state", "app", "branches");
+    mkdirSync(branchesDir, { recursive: true });
+    const liveHandoff = join(branchesDir, "main.md");
+    writeFileSync(liveHandoff, "# main\n", "utf8");
+
+    // Move checkout so projectAbs is missing
+    renameSync(repoDir, movedDir);
+
+    const pruneRes = runCli(["prune", "app", "--apply"], env);
+    assert.equal(pruneRes.status, 0);
+    assert.equal(pruneRes.json.orphaned, 0);
+    assert.equal(pruneRes.json.deleted, 0);
+    assert.equal(existsSync(liveHandoff), true);
+
+    const docRes = runCli(["doctor"], env);
+    assert.equal(docRes.status, 1);
+    assert.equal(docRes.json.findings.some((f) => f.code === "orphaned_handoffs"), false);
+
+    // O8: invalid slug in yard.yaml is skipped by prune --apply
+    const outsideBranches = join(root, "outside", "branches");
+    mkdirSync(outsideBranches, { recursive: true });
+    const outsideFile = join(outsideBranches, "keep.md");
+    writeFileSync(outsideFile, "# keep\n", "utf8");
+    writeFileSync(
+      join(yardDir, "yard.yaml"),
+      `version: 1
+providers: [claude]
+projects:
+  - id: ../../outside
+    path: ${movedDir}
+`,
+      "utf8",
+    );
+    const invalidSlugPrune = runCli(["prune", "--apply"], env);
+    assert.equal(invalidSlugPrune.status, 0);
+    assert.equal(invalidSlugPrune.json.deleted, 0);
+    assert.equal(existsSync(outsideFile), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("formatResumeMarkdown enforces true newline budget and collapses multi-line llmtop.reason", () => {
+  const root = makeTempRoot("llmyard-r2-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    const binDir = join(root, "bin");
+    mkdirSync(binDir, { recursive: true });
+    initGitRepo(repoDir);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    const envBase = { LLMYARD_HOME: yardDir };
+    assert.equal(runCli(["attach", repoDir], envBase).status, 0);
+
+    // Create >200 modified tracked files so diff_stat_unstaged has >200 embedded newlines
+    for (let i = 0; i < 210; i++) {
+      writeFileSync(join(repoDir, `f-${String(i).padStart(3, "0")}.txt`), `v1-${i}\n`, "utf8");
+    }
+    execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "bulk"], { cwd: repoDir, stdio: "ignore" });
+    for (let i = 0; i < 210; i++) {
+      writeFileSync(join(repoDir, `f-${String(i).padStart(3, "0")}.txt`), `v2-${i}\n`, "utf8");
+    }
+
+    const mockLlmtopErr = `#!${process.execPath}
+process.stderr.write("\\n  \\nCommand failed: llmtop sessions\\nusage line 1\\nusage line 2\\n" + "x".repeat(220) + "\\n");
+process.exit(2);
+`;
+    const mockGl = `#!${process.execPath}
+process.exit(0);
+`;
+    writeFileSync(join(binDir, "llmtop"), mockLlmtopErr, "utf8");
+    writeFileSync(join(binDir, "gitleaks"), mockGl, "utf8");
+    chmodSync(join(binDir, "llmtop"), 0o755);
+    chmodSync(join(binDir, "gitleaks"), 0o755);
+    const sysGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    symlinkSync(sysGit, join(binDir, "git"));
+
+    const env = { LLMYARD_HOME: yardDir, PATH: binDir };
+    const md = runCli(["resume", "--path", repoDir], env);
+    assert.equal(md.status, 0);
+    const mdLines = md.stdout.trimEnd().split("\n");
+    assert.ok(mdLines.length <= 150, `expected <= 150 lines, got ${mdLines.length}`);
+
+    const brief = runCli(["resume", "--path", repoDir, "--brief"], env);
+    assert.equal(brief.status, 0);
+    const briefLines = brief.stdout.trimEnd().split("\n");
+    assert.ok(briefLines.length <= 55, `expected <= 55 lines, got ${briefLines.length}`);
+    const llmtopLine = briefLines.find((l) => l.startsWith("- llmtop: unavailable ("));
+    assert.ok(llmtopLine);
+    assert.ok(llmtopLine.includes("Command failed:"));
+    assert.ok(!llmtopLine.includes("usage line 1"));
+    assert.ok(llmtopLine.length <= 200);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("llmtop.session.title redaction, combined-scan fail-closed, and --cwd uses git toplevel", () => {
+  const root = makeTempRoot("llmyard-r3-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    const subDir = join(repoDir, "packages", "sub");
+    const binDir = join(root, "bin");
+    mkdirSync(subDir, { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    initGitRepo(repoDir);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    assert.equal(runCli(["attach", repoDir], { LLMYARD_HOME: yardDir }).status, 0);
+    writeFileSync(join(yardDir, "OWNER.md"), "# Owner\n- Prefer clean code.\n", "utf8");
+
+    const awsKey = ["AKIA", "Z5FR", "X3T6", "NQWZ", "7E2K"].join("");
+    const mockLlmtop = `#!${process.execPath}
+const cwdArg = process.argv[process.argv.indexOf("--cwd") + 1];
+console.log(JSON.stringify({
+  cwd: cwdArg,
+  sessions: [{
+    id: "sess-title",
+    provider: "claude",
+    cwd: cwdArg,
+    title: "deploy with ${awsKey} now",
+    tail: { last_user: "hello", last_assistant: "world" }
+  }]
+}));
+`;
+    const mockGitleaks = `#!${process.execPath}
+let data = "";
+process.stdin.on("data", (c) => data += c);
+process.stdin.on("end", () => {
+  if (/AKIA[0-9A-Z]{16}/.test(data)) process.exit(1);
+  process.exit(0);
+});
+`;
+    writeFileSync(join(binDir, "llmtop"), mockLlmtop, "utf8");
+    writeFileSync(join(binDir, "gitleaks"), mockGitleaks, "utf8");
+    chmodSync(join(binDir, "llmtop"), 0o755);
+    chmodSync(join(binDir, "gitleaks"), 0o755);
+    const sysGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    symlinkSync(sysGit, join(binDir, "git"));
+
+    const env = { LLMYARD_HOME: yardDir, PATH: binDir };
+    const resJson = runCli(["resume", "--path", subDir, "--json"], env);
+    assert.equal(resJson.status, 0);
+    // O5: --cwd passed to llmtop is git toplevel, not subDir
+    assert.equal(resJson.json.llmtop.session.cwd, repoDir);
+    // R3: title redacted in --json
+    assert.equal(resJson.json.redaction.status, "redacted");
+    assert.match(resJson.json.redaction.reason, /llmtop\.session\.title/);
+    assert.match(resJson.json.llmtop.session.title, /REDACTED/);
+    assert.doesNotMatch(resJson.json.llmtop.session.title, new RegExp(awsKey));
+    assert.match(resJson.json.owner, /Prefer clean code/);
+
+    // R3: secret absent from Markdown too
+    const resMd = runCli(["resume", "--path", subDir], env);
+    assert.equal(resMd.status, 0);
+    assert.doesNotMatch(resMd.stdout, new RegExp(awsKey));
+
+    // O2: combined scan flags leak (contains "---" separator), individual fields are clean -> fail-closed all
+    const mockGitleaksCombinedOnly = `#!${process.execPath}
+let data = "";
+process.stdin.on("data", (c) => data += c);
+process.stdin.on("end", () => {
+  if (data.includes("\\n\\n---\\n\\n")) process.exit(1);
+  process.exit(0);
+});
+`;
+    writeFileSync(join(binDir, "gitleaks"), mockGitleaksCombinedOnly, "utf8");
+    chmodSync(join(binDir, "gitleaks"), 0o755);
+    const resO2 = runCli(["resume", "--path", subDir, "--json"], env);
+    assert.equal(resO2.status, 0);
+    assert.equal(resO2.json.redaction.status, "redacted");
+    assert.match(resO2.json.owner, /REDACTED/);
+    assert.match(resO2.json.llmtop.session.title, /REDACTED/);
+    assert.match(resO2.json.llmtop.session.tail.last_user, /REDACTED/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("resume, doctor, and prune do not modify .git/index mtime", () => {
+  const root = makeTempRoot("llmyard-r4-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    initGitRepo(repoDir);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    const env = { LLMYARD_HOME: yardDir };
+    assert.equal(runCli(["attach", repoDir], env).status, 0);
+
+    // Touch tracked README.md so its mtime is newer than .git/index (triggers refresh in porcelain diff/status)
+    const indexPath = join(repoDir, ".git", "index");
+    const beforeMtime = statSync(indexPath).mtimeMs;
+    const future = new Date(Date.now() + 5000);
+    utimesSync(join(repoDir, "README.md"), future, future);
+
+    assert.equal(runCli(["resume", "--path", repoDir, "--diff", "--json"], env).status, 0);
+    assert.equal(statSync(indexPath).mtimeMs, beforeMtime);
+
+    runCli(["doctor"], env);
+    assert.equal(statSync(indexPath).mtimeMs, beforeMtime);
+
+    assert.equal(runCli(["prune", "app"], env).status, 0);
+    assert.equal(statSync(indexPath).mtimeMs, beforeMtime);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("git reset --hard HEAD~1 marks handoff stale and parseHandoffHead uses last valid footer head", () => {
+  const root = makeTempRoot("llmyard-r5-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    initGitRepo(repoDir);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    const env = { LLMYARD_HOME: yardDir };
+    assert.equal(runCli(["attach", repoDir], env).status, 0);
+
+    // Make second commit and write handoff pointing to it (with an earlier bogus head: added line)
+    writeFileSync(join(repoDir, "a.txt"), "one\n", "utf8");
+    execFileSync("git", ["add", "a.txt"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "second"], { cwd: repoDir, stdio: "ignore" });
+    const secondSha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+
+    const branchesDir = join(yardDir, "state", "app", "branches");
+    mkdirSync(branchesDir, { recursive: true });
+    writeFileSync(
+      join(branchesDir, "main.md"),
+      `# Handoff\nhead: added\nhead: deadbeef\n\nhead: ${secondSha}\n`,
+      "utf8",
+    );
+
+    const fresh = runCli(["resume", "--path", repoDir, "--json"], env);
+    assert.equal(fresh.status, 0);
+    assert.equal(fresh.json.handoff.handoff_head, secondSha);
+    assert.equal(fresh.json.handoff.stale, false);
+    assert.equal(fresh.json.handoff.commits_since, 0);
+    assert.equal(fresh.json.handoff.commits_behind, 0);
+
+    // Move HEAD backwards
+    execFileSync("git", ["reset", "--hard", "HEAD~1"], { cwd: repoDir, stdio: "ignore" });
+    const resetRes = runCli(["resume", "--path", repoDir, "--json"], env);
+    assert.equal(resetRes.status, 0);
+    assert.equal(resetRes.json.handoff.stale, true);
+    assert.equal(resetRes.json.handoff.commits_since, 0);
+    assert.equal(resetRes.json.handoff.commits_behind, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("branchKeyFor produces collision-free keys for detached worktrees, detached-*, and a_/b vs a/_b", () => {
+  const root = makeTempRoot("llmyard-r6-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    const wtParent1 = join(root, "p1", "wt");
+    const wtParent2 = join(root, "p2", "wt");
+    const wtDet2 = join(root, "wt2");
+    const wtBranchDet2 = join(root, "b-det-wt2");
+    const wtA1 = join(root, "b-a1");
+    const wtA2 = join(root, "b-a2");
+    mkdirSync(join(root, "p1"), { recursive: true });
+    mkdirSync(join(root, "p2"), { recursive: true });
+
+    initGitRepo(repoDir);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    const env = { LLMYARD_HOME: yardDir };
+    assert.equal(runCli(["attach", repoDir], env).status, 0);
+
+    execFileSync("git", ["worktree", "add", "--detach", wtParent1, "main"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["worktree", "add", "--detach", wtParent2, "main"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["worktree", "add", "--detach", wtDet2, "main"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["worktree", "add", "-b", "detached-wt2", wtBranchDet2, "main"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["worktree", "add", "-b", "a_/b", wtA1, "main"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["worktree", "add", "-b", "a/_b", wtA2, "main"], { cwd: repoDir, stdio: "ignore" });
+
+    const keys = [wtParent1, wtParent2, wtDet2, wtBranchDet2, wtA1, wtA2].map((p) => {
+      const r = runCli(["resolve", "--path", p], env);
+      assert.equal(r.status, 0);
+      return r.json.handoff;
+    });
+    assert.equal(new Set(keys).size, keys.length, `expected all keys distinct: ${keys.join(", ")}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("symlinked CLAUDE.md -> AGENTS.md committed has no managed_block_uncommitted warning; --yard before resume exits 0", () => {
+  const root = makeTempRoot("llmyard-r7-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    initGitRepo(repoDir);
+    writeFileSync(join(repoDir, "AGENTS.md"), "# Agents\n", "utf8");
+    symlinkSync("AGENTS.md", join(repoDir, "CLAUDE.md"));
+    execFileSync("git", ["add", "AGENTS.md", "CLAUDE.md"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "symlink"], { cwd: repoDir, stdio: "ignore" });
+
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    const env = { LLMYARD_HOME: yardDir };
+    assert.equal(runCli(["attach", repoDir], env).status, 0);
+
+    // Uncommitted managed block -> warns managed_block_uncommitted
+    const docUncommitted = runCli(["doctor"], env);
+    assert.ok(docUncommitted.json.findings.some((f) => f.code === "managed_block_uncommitted"));
+
+    // Commit AGENTS.md -> no managed_block_uncommitted warning
+    execFileSync("git", ["add", "AGENTS.md"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "commit block"], { cwd: repoDir, stdio: "ignore" });
+    const docCommitted = runCli(["doctor"], env);
+    assert.equal(
+      docCommitted.json.findings.some((f) => f.code === "managed_block_uncommitted"),
+      false,
+    );
+
+    // O1: --yard <dir> before resume --bogus still exits 0
+    const bogusResume = runCli(["--yard", yardDir, "resume", "--bogus"]);
+    assert.equal(bogusResume.status, 0);
+    assert.ok(bogusResume.json?.error);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("nested repo returns branch/handoff null, does not clobber outer main.md, and prune/doctor survive dangling symlink", () => {
+  const root = makeTempRoot("llmyard-n1-");
+  try {
+    const yardDir = join(root, "yard");
+    const outerRepo = join(root, "outer");
+    const nestedRepo = join(outerRepo, "sub");
+    initGitRepo(outerRepo);
+    initGitRepo(nestedRepo);
+
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    const env = { LLMYARD_HOME: yardDir };
+    assert.equal(runCli(["attach", outerRepo], env).status, 0);
+
+    // Write outer main.md handoff
+    const branchesDir = join(yardDir, "state", "outer", "branches");
+    mkdirSync(branchesDir, { recursive: true });
+    const outerMain = join(branchesDir, "main.md");
+    writeFileSync(outerMain, "# outer main handoff\n", "utf8");
+
+    // Resolve inside nested repo on main and on dev
+    const resMain = runCli(["resolve", "--path", nestedRepo], env);
+    assert.equal(resMain.status, 0);
+    assert.equal(resMain.json.id, "outer");
+    assert.equal(resMain.json.branch, null);
+    assert.equal(resMain.json.handoff, null);
+
+    execFileSync("git", ["checkout", "-b", "dev"], { cwd: nestedRepo, stdio: "ignore" });
+    const resDev = runCli(["resolve", "--path", nestedRepo], env);
+    assert.equal(resDev.status, 0);
+    assert.equal(resDev.json.id, "outer");
+    assert.equal(resDev.json.branch, null);
+    assert.equal(resDev.json.handoff, null);
+    assert.equal(existsSync(join(branchesDir, "dev.md")), false);
+    assert.equal(readFileSync(outerMain, "utf8"), "# outer main handoff\n");
+
+    const nestedResume = runCli(["resume", "--path", nestedRepo], env);
+    assert.equal(nestedResume.status, 0);
+    assert.ok(nestedResume.stdout.includes("- handoff: none (nested repo; not tracked)"));
+
+    // O-N6: dangling symlink in branches/ must not crash doctor or prune
+    symlinkSync(join(root, "missing-target.md"), join(branchesDir, "dangling.md"));
+    const docRes = runCli(["doctor"], env);
+    assert.equal(docRes.status, 0);
+
+    const pruneRes = runCli(["prune", "outer", "--apply"], env);
+    assert.equal(pruneRes.status, 0);
+    assert.equal(pruneRes.json.deleted, 0);
+    assert.equal(existsSync(outerMain), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("over-budget resume preserves handoff first and head: lines, formats +X/-Y stale, and accepts 64-char head", () => {
+  const root = makeTempRoot("llmyard-n2-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    const binDir = join(root, "bin");
+    mkdirSync(binDir, { recursive: true });
+    initGitRepo(repoDir);
+
+    // Create 150 tracked files and commit, then add a second commit so we can test staleness
+    for (let i = 0; i < 150; i++) {
+      writeFileSync(join(repoDir, `f-${String(i).padStart(3, "0")}.txt`), `v1-${i}\n`, "utf8");
+    }
+    execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "bulk"], { cwd: repoDir, stdio: "ignore" });
+    const firstSha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+
+    writeFileSync(join(repoDir, "f-000.txt"), "v2-0\n", "utf8");
+    execFileSync("git", ["add", "f-000.txt"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "second"], { cwd: repoDir, stdio: "ignore" });
+
+    // Modify all 150 files in working tree
+    for (let i = 0; i < 150; i++) {
+      writeFileSync(join(repoDir, `f-${String(i).padStart(3, "0")}.txt`), `dirty-${i}\n`, "utf8");
+    }
+
+    // Create 3 sibling worktrees
+    for (let w = 1; w <= 3; w++) {
+      execFileSync("git", ["worktree", "add", "-b", `wt-${w}`, join(root, `wt-${w}`), "main"], {
+        cwd: repoDir,
+        stdio: "ignore",
+      });
+    }
+
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    assert.equal(runCli(["attach", repoDir], { LLMYARD_HOME: yardDir }).status, 0);
+
+    writeFileSync(join(yardDir, "OWNER.md"), "# Owner\n- Prefer small diffs.\n", "utf8");
+    const stateDir = join(yardDir, "state", "app");
+    writeFileSync(join(stateDir, "CONTEXT.md"), "# Project Context\n- Important invariant.\n", "utf8");
+    const branchesDir = join(stateDir, "branches");
+    mkdirSync(branchesDir, { recursive: true });
+    const handoffFirst = "# Handoff: critical recovery note";
+    const handoffNotes = Array.from({ length: 40 }, (_, idx) => `- note ${idx + 1}: checkpoint detail`);
+    const handoffLastNote = handoffNotes[handoffNotes.length - 1];
+    const handoffLast = `head: ${firstSha}`;
+    writeFileSync(
+      join(branchesDir, "main.md"),
+      [handoffFirst, ...handoffNotes, handoffLast, ""].join("\n"),
+      "utf8",
+    );
+
+    const multiTail = Array.from({ length: 12 }, (_, idx) => `tail-line-${idx}`).join("\n");
+    const mockLlmtop = `#!${process.execPath}
+console.log(JSON.stringify({
+  cwd: process.cwd(),
+  sessions: [{
+    id: "sess-n2",
+    provider: "claude",
+    title: "Over-budget test",
+    tail: { last_user: ${JSON.stringify(multiTail)}, last_assistant: ${JSON.stringify(multiTail)} }
+  }]
+}));
+`;
+    const mockGl = `#!${process.execPath}
+process.exit(0);
+`;
+    writeFileSync(join(binDir, "llmtop"), mockLlmtop, "utf8");
+    writeFileSync(join(binDir, "gitleaks"), mockGl, "utf8");
+    chmodSync(join(binDir, "llmtop"), 0o755);
+    chmodSync(join(binDir, "gitleaks"), 0o755);
+    const sysGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    symlinkSync(sysGit, join(binDir, "git"));
+
+    const env = { LLMYARD_HOME: yardDir, PATH: binDir };
+
+    // Default (--diff) <= 150 lines, preserves handoff first + head: lines and [STALE: +1/-0 ...]
+    const defRes = runCli(["resume", "--path", repoDir, "--diff"], env);
+    assert.equal(defRes.status, 0);
+    const defLines = defRes.stdout.trimEnd().split("\n");
+    assert.ok(defLines.length <= 150, `expected <= 150 lines, got ${defLines.length}`);
+    assert.ok(defRes.stdout.includes(handoffFirst), "default mode missing handoff first line");
+    assert.ok(defRes.stdout.includes(handoffLastNote), "default mode missing handoff last note line");
+    assert.ok(defRes.stdout.includes(handoffLast), "default mode missing handoff head: line");
+    assert.ok(defRes.stdout.includes("[STALE: +1/-0 since "), "default mode missing +1/-0 stale note");
+
+    // Brief (--brief --diff) <= 55 lines, preserves handoff first, last note, and head: lines
+    const briefRes = runCli(["resume", "--path", repoDir, "--brief", "--diff"], env);
+    assert.equal(briefRes.status, 0);
+    const briefLines = briefRes.stdout.trimEnd().split("\n");
+    assert.ok(briefLines.length <= 55, `expected <= 55 lines, got ${briefLines.length}`);
+    assert.ok(briefRes.stdout.includes(handoffFirst), "brief mode missing handoff first line");
+    assert.ok(briefRes.stdout.includes(handoffLastNote), "brief mode missing handoff last note line");
+    assert.ok(briefRes.stdout.includes(handoffLast), "brief mode missing handoff head: line");
+
+    // O-N4: 64-char hex head: footer is parsed as handoff_head
+    const fakeSha256 = "a".repeat(64);
+    writeFileSync(
+      join(branchesDir, "main.md"),
+      `${handoffFirst}\nhead: ${fakeSha256}\n`,
+      "utf8",
+    );
+    const sha256Res = runCli(["resume", "--path", repoDir, "--json"], env);
+    assert.equal(sha256Res.status, 0);
+    assert.equal(sha256Res.json.handoff.handoff_head, fakeSha256);
+    assert.equal(sha256Res.json.handoff.stale, true);
+    const sha256Md = runCli(["resume", "--path", repoDir], env);
+    assert.ok(sha256Md.stdout.includes(`[STALE: unresolvable since ${fakeSha256}]`));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("branchKeyFor prevents crafted hash-suffix collisions and caps key length <= 180", () => {
+  const k1 = branchKeyFor("a@b", "/tmp/repo");
+  const k2 = branchKeyFor(k1, "/tmp/repo");
+  assert.notEqual(k1, k2, `crafted branch ${k1} must not collide with a@b`);
+
+  const longBranch = Array.from({ length: 90 }, () => "a").join("/") + "/z";
+  const longKey = branchKeyFor(longBranch, "/tmp/repo");
+  assert.ok(longKey.length <= 140, `expected key length <= 140, got ${longKey.length}`);
+  assert.match(longKey, /-[0-9a-f]{8}$/);
 });

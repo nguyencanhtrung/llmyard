@@ -6,7 +6,12 @@
 - Keep edits scoped to the request; report unrelated issues without refactoring them.
 
 ## State & Documents
-- Read `state_dir/CONTEXT.md` (if present) before substantive work; rewrite it in place (<=150 lines, declarative current state) at stopping points instead of appending changelogs.
+- Two-file state contract:
+  1. `state_dir/CONTEXT.md` (<=150 lines): durable, declarative project snapshot shared across branches. Rewrite in place at stopping points instead of appending changelogs.
+  2. `handoff` (`state_dir/branches/<branch-key>.md`, <=120 lines): active branch/worktree baton ending with a `head: <short-sha>` footer.
+- Checkpoint triggers: update `handoff` after the plan is agreed, after each commit, **immediately after each user correction**, and before risky or long steps.
+- Never store secrets, credentials, or machine-specific absolute paths in state files.
+- Never store project facts in provider-native memory (`~/.claude/.../MEMORY.md`, etc.); keep project state in `state_dir`.
 - State each durable fact once on its owning page and link elsewhere.
 
 ## Git, Security & Public Hygiene
@@ -18,4 +23,4 @@
 - Missing scanner, scan errors, or any finding blocks commit/push. Never bypass with `--no-verify` or disabled hooks, and never add or widen allowlists (`.gitleaks.toml`, `.gitleaksignore`, `gitleaks:allow`) without user approval; never print secret values.
 
 ## Companion Tools
-- Use `llmyard resolve --path .` for project routing and `llmtop --json` for session/transcript lookup when installed.
+- Use `llmyard resume --path .` for project/branch state & crash recovery and `llmtop sessions --cwd . --limit 1 --tail --json` for session/transcript lookup when installed.

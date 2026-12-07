@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Document, parseDocument } from "yaml";
 import { atomicWriteFile, canonicalPath, expandHome, resolveSymlinkTarget } from "./fs-utils.js";
+import { branchKeyFor, inspectGitRepo, type GitRepoInfo } from "./git.js";
 import {
   CLUSTER_KEYS,
   DEFAULT_PROVIDERS,
@@ -310,12 +311,13 @@ export function dedupeEntrypointPaths(repoRoot: string, filenames: string[]): En
   return result;
 }
 
-/** Resolve effective rules, state_dir, wiki, and email for a project. */
+/** Resolve effective rules, state_dir, wiki, email, branch, handoff, and owner_file for a project. */
 export function resolveProjectConfig(
   yardDir: string,
   config: YardConfig,
   project: ProjectConfig,
   cwd: string,
+  gitInfo?: GitRepoInfo | null,
 ): ResolveResult {
   assertValidSlug(project.id, "project id");
   if (project.cluster) {
@@ -341,15 +343,31 @@ export function resolveProjectConfig(
   const rawWiki = project.wiki ?? cluster?.wiki ?? null;
   const wiki = rawWiki ? resolveYardRelative(yardDir, rawWiki) : null;
   const email = project.email ?? cluster?.email ?? config.email ?? null;
+  const resolvedCwd = canonicalPath(cwd);
+  const projectAbs = resolveYardRelative(yardDir, project.path);
+  const stateDir = join(yardDir, "state", project.id);
+  const effectiveGit = gitInfo !== undefined ? gitInfo : inspectGitRepo(resolvedCwd);
+  const projectGit = effectiveGit ? inspectGitRepo(projectAbs) : null;
+  const sameRepo =
+    effectiveGit !== null && projectGit !== null && effectiveGit.commonDir === projectGit.commonDir;
+  const branch = sameRepo ? effectiveGit.branch : null;
+  const handoff = sameRepo
+    ? join(stateDir, "branches", `${branchKeyFor(effectiveGit.branch, effectiveGit.toplevel)}.md`)
+    : null;
+  const ownerCandidate = join(yardDir, "OWNER.md");
+  const ownerFile = existsSync(ownerCandidate) ? ownerCandidate : null;
 
   return {
     id: project.id,
-    path: resolveYardRelative(yardDir, project.path),
-    cwd: canonicalPath(cwd),
+    path: projectAbs,
+    cwd: resolvedCwd,
     cluster: project.cluster ?? null,
     rule_files: ruleFiles,
-    state_dir: join(yardDir, "state", project.id),
+    state_dir: stateDir,
     wiki,
     email,
+    branch,
+    handoff,
+    owner_file: ownerFile,
   };
 }
