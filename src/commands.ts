@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMap, isSeq, YAMLSeq } from "yaml";
-import { atomicWriteFile, canonicalPath } from "./fs-utils.js";
+import { atomicWriteFile, canonicalPath, isCommandOnPath } from "./fs-utils.js";
 import { getLocalGitEmail, inspectGitRepo, setLocalGitEmail } from "./git.js";
 import { inspectManagedBlock, removeManagedBlock, upsertManagedBlock } from "./managed-block.js";
 import {
@@ -436,9 +436,42 @@ export function cmdDoctor(yardDir: string): DoctorReport {
     }
   }
 
+  const tools: Record<string, boolean> = {
+    git: isCommandOnPath("git"),
+    gitleaks: isCommandOnPath("gitleaks"),
+    wt: isCommandOnPath("wt"),
+    llmtop: isCommandOnPath("llmtop"),
+  };
+
+  if (!tools["git"]) {
+    findings.push({
+      code: "missing_required_tool",
+      severity: "error",
+      message: 'Required tool "git" not found on PATH',
+      target: "git",
+    });
+  }
+
+  const recommendedHints: Array<[string, string]> = [
+    ["gitleaks", "Install gitleaks for mandatory secret-scan gates in starter rules/base.md"],
+    ["wt", "Install Worktrunk (wt) for fast Git worktrees"],
+    ["llmtop", "Install llmtop (`npm i -g llmtop`) for session and transcript queries"],
+  ];
+  for (const [tool, hint] of recommendedHints) {
+    if (!tools[tool]) {
+      findings.push({
+        code: "missing_recommended_tool",
+        severity: "warning",
+        message: `Recommended tool "${tool}" not found on PATH. ${hint}`,
+        target: tool,
+      });
+    }
+  }
+
   return {
-    ok: findings.length === 0,
+    ok: !findings.some((f) => f.severity === "error"),
     yard: resolvedYard,
+    tools,
     findings,
   };
 }

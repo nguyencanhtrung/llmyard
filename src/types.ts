@@ -60,5 +60,6 @@ export interface DoctorFinding {
 export interface DoctorReport {
   ok: boolean;
   yard: string;
+  tools: Record<string, boolean>;
   findings: DoctorFinding[];
 }

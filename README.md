@@ -16,11 +16,11 @@
 
 ```bash
 # 1. Initialize your Yard (defaults to ~/.llmyard or $LLMYARD_HOME)
-# Ships 5 concise starter rules: base, git-workflow, evidence, verification, and review-only review
+# Copies 5 starter rules into <yard>/rules/; only base.md is active until listed in a cluster/project `rules:`
 llmyard init
 
 # 2. Attach a repository (from its main checkout)
-llmyard attach ../my-app --cluster apps --rule frontend
+llmyard attach ../my-app --rule git-workflow --rule evidence --rule verification
 
 # 3. Resolve rules, state_dir, wiki, and email from any checkout or Git worktree
 llmyard resolve --path .
@@ -32,12 +32,16 @@ llmyard doctor
 llmyard detach my-app
 ```
 
-## Companion Tools
+## Requirements & Recommended Tools
 
-`llmyard` intentionally stays small and composes with specialized tools rather than duplicating them:
+Run `llmyard doctor` on a fresh machine to see which tools are installed and what is missing:
 
-- **[`llmtop`](https://github.com/nguyencanhtrung/llmtop)** — Query session history, token usage, and raw archived transcript records (`llmtop usage --project <id> --by session --json`, `llmtop show SESSION:LINE`).
-- **Worktrunk (`wt`)** — Create, switch, merge, and clean up Git worktrees quickly. Any worktree created by `wt` resolves back to its main project's rules and `state_dir` automatically via `llmyard resolve --path .`.
+- **Required:** **Node.js `>=22.18`** and **`git`**.
+- **Recommended CLIs:**
+  - **`gitleaks`** — required if you keep the mandatory secret-scan gate in starter `rules/base.md`.
+  - **[`llmtop`](https://github.com/nguyencanhtrung/llmtop)** (`npm i -g llmtop`) — session history, token usage, and raw transcript lookup (`llmtop usage --project <id> --by session --json`, `llmtop show SESSION:LINE`).
+  - **Worktrunk (`wt`)** — fast Git worktree creation, switching, and cleanup (`llmyard resolve --path .` works automatically inside any `wt` worktree).
+- **Optional agent skills:** `pr` (used by starter `git-workflow.md`; rules fall back when absent). Also useful: `retro`, `grill-me`, `asd-ste100`, and `llm-wiki`.
 
 ## Documentation
 

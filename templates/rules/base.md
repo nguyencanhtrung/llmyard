@@ -2,7 +2,7 @@
 
 ## Scope & Precedence
 - Establish target project, requested outcome, and acceptance criteria before editing.
-- Precedence: current user instruction > repository instructions > cluster rules > Yard rules.
+- Precedence: current user instruction > repository instructions > project rules > cluster rules > base rules.
 - Keep edits scoped to the request; report unrelated issues without refactoring them.
 
 ## State & Documents
@@ -11,10 +11,9 @@
 
 ## Git & Mandatory Secret Scan
 - Do not commit, push, merge, rebase, or publish without explicit user authorization.
-- Before committing: verify `git config --local user.email` matches the resolved `email` (when set), and scan the exact staged snapshot with `gitleaks` (full redaction, 0 findings).
-- Before pushing: scan all outgoing commits reachable from pushed refs with `gitleaks` (full redaction, 0 findings).
-- Missing scanner, scan errors, or any finding blocks commit/push. Never bypass with `--no-verify`, allowlists, or disabled hooks; never print secret values.
-- Prefer automating `gitleaks` via repo Git hooks (pre-commit / pre-push) or CI when authorized; describe hooks as active only after verifying they are installed.
+- Before committing: verify `git config --local user.email` matches the resolved `email` (when set; on mismatch, stop and report instead of committing), and run `gitleaks git --pre-commit --staged --redact` (exit 0 required).
+- Before pushing: run `gitleaks git --redact --log-opts="<remote>/<base>..HEAD"` (when no upstream exists, use the default branch as base; exit 0 required).
+- Missing scanner, scan errors, or any finding blocks commit/push. Never bypass with `--no-verify` or disabled hooks, and never add or widen allowlists (`.gitleaks.toml`, `.gitleaksignore`, `gitleaks:allow`) without user approval; never print secret values.
 
 ## Companion Tools
-- Use `llmyard resolve --path .` for project routing, `llmtop` (`--json`) for session/transcript lookup, and Worktrunk (`wt`) for Git worktrees when installed.
+- Use `llmyard resolve --path .` for project routing and `llmtop --json` for session/transcript lookup when installed.

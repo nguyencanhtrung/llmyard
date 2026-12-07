@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -182,7 +183,11 @@ projects: []
     const docOk = runCli(["doctor"], env);
     assert.equal(docOk.status, 0);
     assert.equal(docOk.json.ok, true);
-    assert.equal(docOk.json.findings.length, 0);
+    assert.equal(docOk.json.tools.git, true);
+    assert.equal(
+      docOk.json.findings.filter((f) => f.severity === "error").length,
+      0,
+    );
 
     // 5. doctor catches git email mismatch & unknown key
     execFileSync("git", ["config", "--local", "user.email", "wrong@example.com"], {
@@ -239,6 +244,33 @@ projects: []
     assert.equal(doc.status, 1);
     assert.ok(doc.json.findings.some((f) => f.code === "unknown_key"));
     assert.ok(doc.json.findings.some((f) => f.code === "missing_rule_file"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("doctor warns on missing recommended tools on a fresh machine without failing", () => {
+  const root = mkdtempSync(join(tmpdir(), "llmyard-fresh-"));
+  try {
+    const yardDir = join(root, "yard");
+    const binDir = join(root, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const gitBin = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    symlinkSync(gitBin, join(binDir, "git"));
+
+    runCli(["init", yardDir]);
+    const doc = runCli(["doctor"], { LLMYARD_HOME: yardDir, PATH: binDir });
+    assert.equal(doc.status, 0);
+    assert.equal(doc.json.ok, true);
+    assert.deepEqual(doc.json.tools, {
+      git: true,
+      gitleaks: false,
+      wt: false,
+      llmtop: false,
+    });
+    const warnings = doc.json.findings.filter((f) => f.code === "missing_recommended_tool");
+    assert.equal(warnings.length, 3);
+    assert.ok(warnings.every((w) => w.severity === "warning"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -1,6 +1,6 @@
-import { mkdirSync, realpathSync, renameSync, writeFileSync, existsSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 
 /** Expand leading `~` or `~/` against the user's home directory. */
@@ -34,4 +34,19 @@ export function atomicWriteFile(filePath: string, content: string): void {
   const tmp = join(dir, `.tmp.${process.pid}.${randomBytes(6).toString("hex")}`);
   writeFileSync(tmp, content, "utf8");
   renameSync(tmp, filePath);
+}
+
+/** Check whether an executable command exists on PATH. */
+export function isCommandOnPath(name: string): boolean {
+  const pathEnv = process.env["PATH"] ?? "";
+  for (const dir of pathEnv.split(delimiter)) {
+    if (!dir) continue;
+    try {
+      accessSync(join(dir, name), constants.X_OK);
+      return true;
+    } catch {
+      // continue searching
+    }
+  }
+  return false;
 }
