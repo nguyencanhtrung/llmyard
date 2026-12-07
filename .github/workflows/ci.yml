@@ -14,9 +14,9 @@ jobs:
         node: ["22.18", "24"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
 
@@ -25,10 +25,48 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Build local tarball for fresh-machine smoke test
+        run: |
+          npm ci
+          mkdir -p "${RUNNER_TEMP}/pack"
+          npm pack --pack-destination "${RUNNER_TEMP}/pack"
+
+      - name: Fresh-machine install smoke test (no Node.js on PATH)
+        run: |
+          set -euo pipefail
+          FRESH_HOME="${RUNNER_TEMP}/llmyard-fresh-home"
+          mkdir -p "$FRESH_HOME"
+          TARBALL="$(ls "${RUNNER_TEMP}"/pack/llmyard-*.tgz | head -n 1)"
+          env -i \
+            HOME="$FRESH_HOME" \
+            USER="${USER:-runner}" \
+            SHELL="/bin/bash" \
+            PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+            NO_COLOR=1 \
+            LLMYARD_PACKAGE_SPEC="$TARBALL" \
+            ./scripts/install.sh --yes --no-llmtop --no-hooks
+          test -x "$FRESH_HOME/.local/share/llmyard/node/bin/node"
+          HOME="$FRESH_HOME" "$FRESH_HOME/.local/share/llmyard/node/bin/llmyard" --version
+          HOME="$FRESH_HOME" "$FRESH_HOME/.local/share/llmyard/node/bin/llmyard" doctor
+
   gitleaks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 

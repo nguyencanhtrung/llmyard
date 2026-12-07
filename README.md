@@ -9,6 +9,7 @@
 
 [Quickstart](#quickstart) · [How it works](#how-it-works) · [CLI](#cli) · [Hooks & Sandbox](#hooks-sandbox--scope) · [Architecture](docs/ARCHITECTURE.md)
 
+[![npm](https://img.shields.io/npm/v/llmyard?color=blue)](https://www.npmjs.com/package/llmyard)
 [![Node.js](https://img.shields.io/badge/node-22.18%2B%20%7C%2024%2B-blue)](https://github.com/nguyencanhtrung/llmyard/blob/main/package.json)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-blue)](#quickstart)
 [![License](https://img.shields.io/badge/license-MIT-blue)](https://github.com/nguyencanhtrung/llmyard/blob/main/LICENSE)
@@ -31,6 +32,12 @@ Requires **Node.js `^22.18.0 || >=24.0.0`** and **`git`**.
 npm install -g llmyard
 llmyard init
 llmyard attach /path/to/my-app --rule git-workflow --rule evidence --rule verification
+```
+
+On a fresh machine without Node.js/npm (or to also configure `SessionStart` hooks and sandbox writable roots interactively), run the guided installer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nguyencanhtrung/llmyard/main/scripts/install.sh | bash
 ```
 
 Or try without installing globally:
