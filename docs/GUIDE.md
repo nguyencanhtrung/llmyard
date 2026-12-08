@@ -1,6 +1,6 @@
 # `llmyard` User Guide
 
-This guide walks through daily workflows for using `llmyard` as a shared, file-first harness across **Claude Code**, **Codex**, and **Antigravity**.
+This guide walks through daily workflows for using `llmyard` as a shared, file-first harness across **Claude Code**, **Codex**, and **Antigravity**. For every command flag and option, see the [CLI Reference](COMMANDS.md); for how the Yard, clusters, rules, wikis, Git email, and external state fit together, see [Core Concepts](CONCEPTS.md).
 
 ---
 
@@ -21,12 +21,48 @@ llmyard init
 
 After initialization, customize your central Yard (`$LLMYARD_HOME`, default `~/.llmyard`):
 
-- **`~/.llmyard/OWNER.md`** *(optional, `<=60` lines)*: cross-project preferences (communication style, standing approvals, rules you never want repeated).
-- **`~/.llmyard/yard.yaml`**: configure default `email`, domain `clusters` (each with `rules`, `wiki`, `email`), and attached `projects`.
+- **`~/.llmyard/OWNER.md`** *(optional, see [External State](CONCEPTS.md#6-external-state--managed-block))*: cross-project preferences (communication style, standing approvals, rules you never want repeated).
+- **`~/.llmyard/yard.yaml`** or via CLI: configure default `email`, domain [clusters](CONCEPTS.md#2-cluster-clustersname) (`llmyard cluster set` / `llmyard cluster rm`), and attached `projects` — see [CLI Reference](COMMANDS.md).
 
 ---
 
-## 2. Attaching a Repository
+## 2. Hooks & Sandbox Setup
+
+`scripts/install.sh` configures these automatically; for manual setup:
+
+- **Claude Code `SessionStart` hook (`~/.claude/settings.json`):**
+  ```json
+  {
+    "hooks": {
+      "SessionStart": [
+        {
+          "matcher": "startup|resume|compact",
+          "hooks": [{ "type": "command", "command": "llmyard resume --path \"${CLAUDE_PROJECT_DIR:-.}\" --brief" }]
+        }
+      ]
+    }
+  }
+  ```
+- **Antigravity `SessionStart` hook (`~/.gemini/config/hooks.json`):**
+  Wrap `llmyard resume --path "$cwd" --brief` in a small script that reads the hook JSON from `stdin` (`cwd` / `workspacePaths[0]`) and emits `{"injectSteps":[{"systemMessage":{"systemMessage": ...}}]}` (or `{}` on error), then register it:
+  ```json
+  {
+    "llmyard": {
+      "SessionStart": [
+        {
+          "type": "command",
+          "command": "node ~/.gemini/config/hooks/llmyard-resume.mjs",
+          "timeout": 10
+        }
+      ]
+    }
+  }
+  ```
+- **Sandbox writable roots:** Because `state_dir` lives outside the repo, grant write access to `~/.llmyard/state` in Codex (`sandbox_workspace_write.writable_roots = ["~/.llmyard/state"]` in `~/.codex/config.toml`) and Claude Code (`permissions.additionalDirectories`).
+
+---
+
+## 3. Attaching & Updating a Repository
 
 Run `attach` from the **main checkout** of a Git repository (linked worktrees are refused so every project is anchored once):
 
@@ -34,30 +70,32 @@ Run `attach` from the **main checkout** of a Git repository (linked worktrees ar
 llmyard attach /path/to/my-app --cluster my-cluster --rule git-workflow --wiki /path/to/wiki
 ```
 
+Re-running `llmyard attach /path/to/my-app ...` updates only the flags you pass (`--cluster`, `--rule` to replace the full list, `--add-rule` / `--rm-rule` to edit incrementally, `--wiki`, `--email`) and preserves the rest. Use `--clear-cluster` to detach the project from its cluster (drops cluster defaults while keeping project overrides, falling back to Yard defaults; repo-local `git config --local user.email` is left unchanged if no email resolves), or use `--clear-rules`, `--clear-wiki`, and `--clear-email` to drop project overrides (see [Core Concepts](CONCEPTS.md#5-wiki--git-email-closest-wins-inheritance)).
+
 Commit the updated `CLAUDE.md` and `AGENTS.md` managed blocks (`<!-- llmyard:start/end -->`) to your default branch so every future branch and Git worktree inherits them automatically.
 
 ---
 
-## 3. Daily Workflow Across Providers
+## 4. Daily Workflow Across Providers
 
 ### Starting or resuming a session
-- **Claude Code & Antigravity:** With `SessionStart` hooks enabled (see [README.md](../README.md#hooks-sandbox--scope)), `llmyard resume --path ... --brief` is injected automatically at session start, resume, and after context compaction.
+- **Claude Code & Antigravity:** With `SessionStart` hooks enabled (see [Hooks & Sandbox Setup](#2-hooks--sandbox-setup)), `llmyard resume --path ... --brief` is injected automatically at session start, resume, and after context compaction.
 - **Codex (or manual refresh):** Run `llmyard resume --path .` (or ask the agent to run it before work).
 
 ### Updating shared state
-- **`state/<id>/branches/<branch-key>.md`** *(per-branch handoff, `<=120` lines)*:
+- **`state/<id>/branches/<branch-key>.md`** *(per-branch handoff)*:
   Update in place after agreeing on a plan, after each commit, immediately after any user correction, and before risky or long steps. Keep fixed sections (`task`, `plan`, `done`, `next`, `tried/failed`, `open`) and end with:
   ```text
   head: <short-sha>
   at: <iso-timestamp>
   by: <provider>
   ```
-- **`state/<id>/CONTEXT.md`** *(project-wide durable facts, `<=150` lines)*:
+- **`state/<id>/CONTEXT.md`** *(project-wide durable facts)*:
   Update individual facts only when a decision becomes project-wide (e.g., on merge or explicit user decision).
 
 ---
 
-## 4. Crash, Quota & Compaction Recovery
+## 5. Crash, Quota & Compaction Recovery
 
 If a session dies mid-turn (rate-limit/quota exhaustion, `SIGKILL`, closed terminal) or compacts a long conversation:
 
@@ -70,14 +108,14 @@ If a session dies mid-turn (rate-limit/quota exhaustion, `SIGKILL`, closed termi
 
 ---
 
-## 5. Parallel Git Worktrees & Nested Repos
+## 6. Parallel Git Worktrees & Nested Repos
 
 - **Parallel worktrees:** Each branch maps to its own `branches/<branch-key>.md` file (detached HEAD maps to `detached-<basename>-<sha8>`). Two providers working on two worktrees of the same repo never overwrite each other's handoff.
 - **Nested repos & submodules:** If your working directory is inside a nested clone or submodule whose Git common dir differs from the outer attached project, `llmyard` intentionally emits `branch: null` and `handoff: null` so the nested repo never clobbers the outer project's handoff.
 
 ---
 
-## 6. Post-Merge Cleanup & Health Checks
+## 7. Post-Merge Cleanup & Health Checks
 
 1. After merging a branch, promote any durable project-wide fact into `state/<id>/CONTEXT.md` and remove the merged branch handoff:
    ```bash
@@ -92,6 +130,6 @@ If a session dies mid-turn (rate-limit/quota exhaustion, `SIGKILL`, closed termi
 
 ---
 
-## 7. Multi-Machine Scope
+## 8. Multi-Machine Scope
 
 Automatic crash recovery operates on a single machine (`~/.llmyard`, local Git worktrees, local `llmtop` archives). To continue work on another machine, push an authorized WIP branch via Git and sync `<yard>/` (excluding secrets; scan with `gitleaks` before pushing any private state repo).

@@ -185,3 +185,16 @@ export interface ListReport {
   rules: string[];
   projects: Array<{ id: string; cluster: string | null; path: string }>;
 }
+
+export interface ClusterSetResult {
+  yard: string;
+  cluster: string;
+  action: "created" | "updated" | "unchanged";
+  config: ClusterConfig;
+}
+
+export interface ClusterRmResult {
+  yard: string;
+  cluster: string;
+  removed: boolean;
+}

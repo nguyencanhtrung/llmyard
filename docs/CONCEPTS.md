@@ -1,0 +1,111 @@
+# Core Concepts
+
+`llmyard` organizes rules, knowledge bases, Git identities, and AI session state around a small set of file-first concepts. See the [CLI Reference](COMMANDS.md), [User Guide](GUIDE.md), and [Architecture](ARCHITECTURE.md) for commands and technical internals.
+
+---
+
+## 1. Yard (`~/.llmyard`)
+
+The **Yard** is your central harness directory (`$LLMYARD_HOME`, defaulting to `~/.llmyard`). It stores:
+
+- `yard.yaml` — global defaults (`email`), `clusters`, and attached `projects`.
+- `OWNER.md` *(optional)* — cross-project user preferences (communication style, standing approvals).
+- `rules/` — shared Markdown rule files (`base.md` plus optional domain rules).
+- `state/` — per-project `CONTEXT.md` and per-branch handoffs, kept completely outside code repositories.
+
+---
+
+## 2. Cluster (`clusters.<name>`)
+
+A **cluster** is a named domain or organization group in `yard.yaml` that shares default `rules`, `wiki`, and `email` across multiple repositories without leaking context between unrelated work.
+
+Create a cluster when a group of repositories shares:
+- **A domain or organization** (e.g., `studio`, `robotics`, `client-a`).
+- **A dedicated Git identity** (`email`) different from the Yard default.
+- **A shared domain wiki** (`wiki`) or **shared coding/workflow rules** (`rules`).
+
+Leave a repository **unclustered** if it only needs `rules/base.md` and Yard defaults, or override individual fields on the project itself.
+
+---
+
+## 3. Project (`projects[]`)
+
+A **project** is a Git repository registered in `yard.yaml` via `llmyard attach` from its **main checkout** (linked Git worktrees are refused during `attach` so each repo is anchored once, while `resolve` and `resume` work automatically from any worktree).
+
+A project can optionally belong to one `cluster` and/or set its own `rules`, `wiki`, and `email`.
+
+---
+
+## 4. Rules (`<yard>/rules/<name>.md`)
+
+Each rule name maps to `<yard>/rules/<name>.md`. For any attached project, `llmyard` merges rules as:
+
+```text
+rule_files = dedupe([base.md] + cluster.rules + project.rules)
+```
+
+- `base.md` is always included first; duplicates are removed while preserving order.
+- **Precedence (highest to lowest):**
+  `current user instruction > repo instructions (CLAUDE.md / AGENTS.md) > project rules > cluster rules > base.md`
+
+**Keep `rules:` lean:** only attach rules needed on *every* task. On-demand rules (for example, `review.md` used only during code review) should remain in `<yard>/rules/` and be loaded explicitly when needed instead of being added to `rules:`.
+
+### Managing rules via CLI
+
+On both `llmyard cluster set <name>` and `llmyard attach <path>`, use `--rule` to replace the list, `--add-rule` / `--rm-rule` to edit incrementally (combinable with each other, mutually exclusive with `--rule` and `--clear-rules`), or `--clear-rules` to reset — see [CLI Reference](COMMANDS.md).
+
+---
+
+## 5. Wiki & Git Email (Closest-Wins Inheritance)
+
+- **`wiki`**: path to a domain or project knowledge base (for example, an `llm-wiki` or Obsidian vault directory). Resolves `project → cluster → null` (Yard has no global `wiki`).
+- **`email`**: repo-local Git author email (`git config --local user.email`) expected for commits in that repository. Resolves `project → cluster → yard → null`.
+
+Use `--clear-wiki` on `llmyard attach` to fall back to the cluster's `wiki` (or `null` if none), and `--clear-email` to fall back to the cluster or Yard default.
+
+### Multi-project, multi-cluster & multi-wiki layout
+
+```text
+~/.llmyard/ (yard.yaml: email = me@example.com, rules/base.md)
+├── clusters:
+│   ├── studio (rules: [git-workflow, verification], wiki: ~/wikis/studio)
+│   │   ├── app-a  ──▶ rules: [base, git-workflow, verification], wiki: ~/wikis/studio
+│   │   └── app-b  (wiki: ~/wikis/app-b)
+│   │              ──▶ rules: [base, git-workflow, verification], wiki: ~/wikis/app-b
+│   └── robotics (rules: [evidence], wiki: ~/wikis/robotics, email: lab@example.com)
+│       └── rover  ──▶ rules: [base, evidence], wiki: ~/wikis/robotics, email: lab@example.com
+└── unclustered-tool
+               ──▶ rules: [base], wiki: null, email: me@example.com
+```
+
+```bash
+# 1. Define clusters with separate rules, wikis, and optional email
+llmyard cluster set studio --rule git-workflow --rule verification --wiki ~/wikis/studio
+llmyard cluster set robotics --rule evidence --wiki ~/wikis/robotics --email lab@example.com
+
+# 2. Attach projects to clusters (and override wiki on one project)
+llmyard attach ~/code/app-a --cluster studio
+llmyard attach ~/code/app-b --cluster studio --wiki ~/wikis/app-b
+llmyard attach ~/code/rover --cluster robotics
+
+# 3. Inspect resolved rules, state_dir, wiki, and email
+llmyard resolve --path ~/code/app-b
+```
+
+---
+
+## 6. External State & Managed Block
+
+- **Three-tier external state:** Even when multiple projects share a cluster and a wiki, **project and branch state are always isolated per project**:
+  - `<yard>/OWNER.md` *(Yard-wide, `<=60` lines)* — cross-project preferences.
+  - `<yard>/state/<project-id>/CONTEXT.md` *(project-wide, `<=150` lines)* — durable repository facts.
+  - `<yard>/state/<project-id>/branches/<branch-key>.md` *(per-branch, `<=120` lines)* — active branch handoff, isolated per branch/worktree.
+- **Managed Block (`<!-- llmyard:start/end -->`):** `llmyard attach` inserts a small, path-free pointer block into the repo's `CLAUDE.md` and `AGENTS.md`. Because it uses `llmyard resume --path .` without hardcoded machine paths, committing it to the default branch makes every future branch and Git worktree work automatically across Claude Code, Codex, and Antigravity.
+
+---
+
+## Related Docs
+
+- [CLI Reference](COMMANDS.md) — Complete list of commands, flags, and exit codes.
+- [User Guide](GUIDE.md) — Daily workflows, crash recovery, worktrees, and cleanup.
+- [Architecture](ARCHITECTURE.md) — Yard layout, `yard.yaml` schema, and design invariants.
