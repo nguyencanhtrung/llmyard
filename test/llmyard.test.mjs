@@ -1531,3 +1531,337 @@ test("branchKeyFor prevents crafted hash-suffix collisions and caps key length <
   assert.ok(longKey.length <= 140, `expected key length <= 140, got ${longKey.length}`);
   assert.match(longKey, /-[0-9a-f]{8}$/);
 });
+
+test("cluster set and rm manage clusters idempotently, preserve comments, and block removal while referenced", () => {
+  const root = mkdtempSync(join(tmpdir(), "llmyard-cluster-cli-"));
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    const wikiDir = join(root, "wiki-robotics");
+    mkdirSync(wikiDir, { recursive: true });
+    initGitRepo(repoDir);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+
+    // Add a YAML comment to verify preservation.
+    const yardYamlPath = join(yardDir, "yard.yaml");
+    writeFileSync(yardYamlPath, `# keep-this-comment\n${readFileSync(yardYamlPath, "utf8")}`, "utf8");
+
+    // Missing rule or wiki directory fails cleanly.
+    const missingRule = runCli(["cluster", "set", "robotics", "--rule", "nonexistent"], { LLMYARD_HOME: yardDir });
+    assert.equal(missingRule.status, 1);
+    assert.match(missingRule.json.error, /does not exist/);
+
+    const missingWiki = runCli(["cluster", "set", "robotics", "--wiki", join(root, "no-such-wiki")], {
+      LLMYARD_HOME: yardDir,
+    });
+    assert.equal(missingWiki.status, 1);
+    assert.match(missingWiki.json.error, /Wiki directory does not exist/);
+
+    const missingAddRule = runCli(["cluster", "set", "robotics", "--add-rule", "nonexistent"], { LLMYARD_HOME: yardDir });
+    assert.equal(missingAddRule.status, 1);
+    assert.match(missingAddRule.json.error, /does not exist/);
+
+    // Invalid slugs, unknown subcommand, missing <name>, extra positional, disallowed flags, and empty-string flags fail cleanly.
+    assert.match(
+      runCli(["cluster", "set", "../x"], { LLMYARD_HOME: yardDir }).json.error,
+      /Invalid cluster name/,
+    );
+    assert.match(
+      runCli(["cluster", "rm", "../x"], { LLMYARD_HOME: yardDir }).json.error,
+      /Invalid cluster name/,
+    );
+    assert.match(
+      runCli(["cluster", "bogus"], { LLMYARD_HOME: yardDir }).json.error,
+      /Unknown cluster subcommand/,
+    );
+    assert.match(
+      runCli(["cluster", "set"], { LLMYARD_HOME: yardDir }).json.error,
+      /cluster set requires <name>/,
+    );
+    assert.match(
+      runCli(["cluster", "set", "robotics", "extra"], { LLMYARD_HOME: yardDir }).json.error,
+      /extra argument/,
+    );
+    assert.match(
+      runCli(["cluster", "set", "robotics", "--clear-cluster"], { LLMYARD_HOME: yardDir }).json.error,
+      /does not accept --clear-cluster/,
+    );
+    assert.match(
+      runCli(["cluster", "rm", "robotics", "--rule", "evidence"], { LLMYARD_HOME: yardDir }).json.error,
+      /does not accept --rule/,
+    );
+    assert.match(
+      runCli(["attach", repoDir, "--cluster", ""], { LLMYARD_HOME: yardDir }).json.error,
+      /--cluster cannot be empty/,
+    );
+    assert.match(
+      runCli(["cluster", "set", "robotics", "--email", ""], { LLMYARD_HOME: yardDir }).json.error,
+      /--email cannot be empty/,
+    );
+
+    // Conflicting flags fail cleanly.
+    const conflictEmail = runCli(["cluster", "set", "robotics", "--email", "a@b.c", "--clear-email"], {
+      LLMYARD_HOME: yardDir,
+    });
+    assert.equal(conflictEmail.status, 1);
+    assert.match(conflictEmail.json.error, /either --email or --clear-email/);
+
+    const conflictWiki = runCli(["cluster", "set", "robotics", "--wiki", "wiki-robotics", "--clear-wiki"], {
+      LLMYARD_HOME: yardDir,
+    });
+    assert.equal(conflictWiki.status, 1);
+    assert.match(conflictWiki.json.error, /either --wiki or --clear-wiki/);
+
+    // Create cluster with cwd-relative --wiki and duplicate --rule.
+    const created = runCli(
+      ["cluster", "set", "robotics", "--rule", "git-workflow", "--rule", "git-workflow", "--wiki", "wiki-robotics", "--email", "bot@example.com"],
+      { LLMYARD_HOME: yardDir },
+      root,
+    );
+    assert.equal(created.status, 0, created.stderr);
+    assert.equal(created.json.action, "created");
+    assert.deepEqual(created.json.config.rules, ["git-workflow"]);
+    assert.equal(created.json.config.email, "bot@example.com");
+    assert.equal(created.json.config.wiki, "../wiki-robotics");
+
+    // Idempotent re-run reports unchanged.
+    const unchanged = runCli(["cluster", "set", "robotics"], { LLMYARD_HOME: yardDir });
+    assert.equal(unchanged.status, 0);
+    assert.equal(unchanged.json.action, "unchanged");
+
+    // Partial update preserves wiki/rules and updates email.
+    const updated = runCli(["cluster", "set", "robotics", "--email", "team@example.com"], { LLMYARD_HOME: yardDir });
+    assert.equal(updated.status, 0);
+    assert.equal(updated.json.action, "updated");
+    assert.deepEqual(updated.json.config.rules, ["git-workflow"]);
+    assert.equal(updated.json.config.email, "team@example.com");
+    assert.equal(updated.json.config.wiki, "../wiki-robotics");
+
+    // Clear individual fields and verify keys are removed from yard.yaml (not left as []).
+    const cleared = runCli(["cluster", "set", "robotics", "--clear-wiki", "--clear-rules"], { LLMYARD_HOME: yardDir });
+    assert.equal(cleared.status, 0);
+    assert.equal(cleared.json.config.wiki, undefined);
+    assert.equal(cleared.json.config.rules, undefined);
+    assert.equal(cleared.json.config.email, "team@example.com");
+    const yamlAfterClear = readFileSync(yardYamlPath, "utf8");
+    assert.doesNotMatch(yamlAfterClear, /wiki:/);
+    assert.doesNotMatch(yamlAfterClear, /rules:/);
+
+    // Attach repo to cluster, verify cluster rm is blocked while referenced.
+    assert.equal(runCli(["attach", repoDir, "--cluster", "robotics"], { LLMYARD_HOME: yardDir }).status, 0);
+    const rmBlocked = runCli(["cluster", "rm", "robotics"], { LLMYARD_HOME: yardDir });
+    assert.equal(rmBlocked.status, 1);
+    assert.match(rmBlocked.json.error, /still referenced by project\(s\): app/);
+
+    // Clear cluster on project, then remove cluster cleanly and verify yard.yaml + doctor.
+    const detachedCluster = runCli(["attach", repoDir, "--clear-cluster"], { LLMYARD_HOME: yardDir });
+    assert.equal(detachedCluster.status, 0);
+    assert.equal(detachedCluster.json.cluster, null);
+
+    const rmOk = runCli(["cluster", "rm", "robotics"], { LLMYARD_HOME: yardDir });
+    assert.equal(rmOk.status, 0);
+    assert.equal(rmOk.json.removed, true);
+    const yamlAfterRm = readFileSync(yardYamlPath, "utf8");
+    assert.match(yamlAfterRm, /# keep-this-comment/);
+    assert.doesNotMatch(yamlAfterRm, /robotics:/);
+
+    const docAfterRm = runCli(["doctor"], { LLMYARD_HOME: yardDir });
+    assert.equal(docAfterRm.status, 0);
+    assert.equal(docAfterRm.json.ok, true);
+
+    // Existing cluster with explicit `rules: []` in YAML reports unchanged when run without flags.
+    writeFileSync(
+      yardYamlPath,
+      readFileSync(yardYamlPath, "utf8").replace("clusters: {}", "clusters:\n  empty-rules:\n    rules: []\n  123:\n    rules: [evidence]"),
+      "utf8",
+    );
+    const emptyRulesUnchanged = runCli(["cluster", "set", "empty-rules"], { LLMYARD_HOME: yardDir });
+    assert.equal(emptyRulesUnchanged.status, 0);
+    assert.equal(emptyRulesUnchanged.json.action, "unchanged");
+
+    // Unquoted numeric cluster key (123:) updates and removes cleanly.
+    const numUpdated = runCli(["cluster", "set", "123", "--email", "num@example.com"], { LLMYARD_HOME: yardDir });
+    assert.equal(numUpdated.status, 0, numUpdated.stderr);
+    assert.equal(numUpdated.json.action, "updated");
+    assert.equal(numUpdated.json.config.email, "num@example.com");
+
+    const numRm = runCli(["cluster", "rm", "123"], { LLMYARD_HOME: yardDir });
+    assert.equal(numRm.status, 0, numRm.stderr);
+    assert.equal(numRm.json.removed, true);
+    assert.doesNotMatch(readFileSync(yardYamlPath, "utf8"), /^\s*123:/m);
+
+    // Removing unknown cluster errors.
+    assert.equal(runCli(["cluster", "rm", "robotics"], { LLMYARD_HOME: yardDir }).status, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("attach partial updates and --clear-* flags fall back to cluster and yard defaults", () => {
+  const root = mkdtempSync(join(tmpdir(), "llmyard-attach-clear-"));
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    const clusterWiki = join(root, "cluster-wiki");
+    const projWiki = join(root, "proj-wiki");
+    mkdirSync(clusterWiki, { recursive: true });
+    mkdirSync(projWiki, { recursive: true });
+    initGitRepo(repoDir);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+
+    assert.equal(
+      runCli(["cluster", "set", "studio", "--rule", "evidence", "--wiki", clusterWiki, "--email", "cluster@example.com"], {
+        LLMYARD_HOME: yardDir,
+      }).status,
+      0,
+    );
+
+    const a1 = runCli(
+      ["attach", repoDir, "--cluster", "studio", "--rule", "verification", "--wiki", projWiki, "--email", "proj@example.com"],
+      { LLMYARD_HOME: yardDir },
+    );
+    assert.equal(a1.status, 0, a1.stderr);
+    assert.equal(a1.json.email, "proj@example.com");
+    assert.equal(a1.json.wiki, realpathSync(projWiki));
+    assert.equal(a1.json.rule_files.length, 3);
+
+    // Conflicting flags fail with clear messages.
+    const cEmail = runCli(["attach", repoDir, "--email", "x@y.z", "--clear-email"], { LLMYARD_HOME: yardDir });
+    assert.equal(cEmail.status, 1);
+    assert.match(cEmail.json.error, /either --email or --clear-email/);
+
+    const cCluster = runCli(["attach", repoDir, "--cluster", "studio", "--clear-cluster"], { LLMYARD_HOME: yardDir });
+    assert.equal(cCluster.status, 1);
+    assert.match(cCluster.json.error, /either --cluster or --clear-cluster/);
+
+    const cWiki = runCli(["attach", repoDir, "--wiki", projWiki, "--clear-wiki"], { LLMYARD_HOME: yardDir });
+    assert.equal(cWiki.status, 1);
+    assert.match(cWiki.json.error, /either --wiki or --clear-wiki/);
+
+    // Clear project overrides -> falls back to cluster email/wiki/rules and updates repo-local git user.email.
+    const a2 = runCli(["attach", repoDir, "--clear-email", "--clear-wiki", "--clear-rules"], { LLMYARD_HOME: yardDir });
+    assert.equal(a2.status, 0, a2.stderr);
+    assert.equal(a2.json.email, "cluster@example.com");
+    assert.equal(a2.json.wiki, realpathSync(clusterWiki));
+    assert.deepEqual(
+      a2.json.rule_files.map((f) => f.split("/").pop()),
+      ["base.md", "evidence.md"],
+    );
+    const gitEmail = execFileSync("git", ["-C", repoDir, "config", "--local", "user.email"], { encoding: "utf8" }).trim();
+    assert.equal(gitEmail, "cluster@example.com");
+
+    const res = runCli(["resolve", "--path", repoDir], { LLMYARD_HOME: yardDir });
+    assert.equal(res.status, 0);
+    assert.equal(res.json.email, "cluster@example.com");
+    assert.equal(res.json.wiki, realpathSync(clusterWiki));
+
+    const doc = runCli(["doctor"], { LLMYARD_HOME: yardDir });
+    assert.equal(doc.status, 0);
+    assert.equal(doc.json.ok, true);
+
+    // Missing --wiki on attach fails cleanly.
+    const badWiki = runCli(["attach", repoDir, "--wiki", join(root, "missing-wiki")], { LLMYARD_HOME: yardDir });
+    assert.equal(badWiki.status, 1);
+    assert.match(badWiki.json.error, /Wiki directory does not exist/);
+
+    // Clearing email when neither cluster nor Yard has an email sets resolved.email=null and keeps existing git config user.email.
+    assert.equal(runCli(["cluster", "set", "studio", "--clear-email"], { LLMYARD_HOME: yardDir }).status, 0);
+    const aNoEmail = runCli(["attach", repoDir, "--clear-email"], { LLMYARD_HOME: yardDir });
+    assert.equal(aNoEmail.status, 0, aNoEmail.stderr);
+    assert.equal(aNoEmail.json.email, null);
+    const preservedGitEmail = execFileSync("git", ["-C", repoDir, "config", "--local", "user.email"], {
+      encoding: "utf8",
+    }).trim();
+    assert.equal(preservedGitEmail, "cluster@example.com");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("cluster set and attach support --add-rule and --rm-rule and reject conflicting rule flags", () => {
+  const root = mkdtempSync(join(tmpdir(), "llmyard-add-rm-rule-"));
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    initGitRepo(repoDir);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+
+    // Cluster: create with evidence, add verification (deduped), remove evidence.
+    assert.equal(
+      runCli(["cluster", "set", "studio", "--rule", "evidence"], { LLMYARD_HOME: yardDir }).status,
+      0,
+    );
+    const cAdd = runCli(
+      ["cluster", "set", "studio", "--add-rule", "verification", "--add-rule", "evidence"],
+      { LLMYARD_HOME: yardDir },
+    );
+    assert.equal(cAdd.status, 0, cAdd.stderr);
+    assert.deepEqual(cAdd.json.config.rules, ["evidence", "verification"]);
+
+    const cRm = runCli(["cluster", "set", "studio", "--rm-rule", "evidence"], { LLMYARD_HOME: yardDir });
+    assert.equal(cRm.status, 0, cRm.stderr);
+    assert.deepEqual(cRm.json.config.rules, ["verification"]);
+
+    // Removing the last rule drops rules: from config.
+    const cRmLast = runCli(["cluster", "set", "studio", "--rm-rule", "verification"], { LLMYARD_HOME: yardDir });
+    assert.equal(cRmLast.status, 0, cRmLast.stderr);
+    assert.equal(cRmLast.json.config.rules, undefined);
+
+    // Conflict checks.
+    const cRuleClear = runCli(["cluster", "set", "studio", "--rule", "evidence", "--clear-rules"], {
+      LLMYARD_HOME: yardDir,
+    });
+    assert.equal(cRuleClear.status, 1);
+    assert.match(cRuleClear.json.error, /either --rule or --clear-rules/);
+
+    const cRuleAdd = runCli(["cluster", "set", "studio", "--rule", "evidence", "--add-rule", "verification"], {
+      LLMYARD_HOME: yardDir,
+    });
+    assert.equal(cRuleAdd.status, 1);
+    assert.match(cRuleAdd.json.error, /cannot combine --rule with --add-rule or --rm-rule/);
+
+    const cAddRmSame = runCli(["cluster", "set", "studio", "--add-rule", "evidence", "--rm-rule", "evidence"], {
+      LLMYARD_HOME: yardDir,
+    });
+    assert.equal(cAddRmSame.status, 1);
+    assert.match(cAddRmSame.json.error, /cannot both add and remove rule "evidence"/);
+
+    // Project attach: missing rule fails on --rule and --add-rule; --rm-rule can remove a rule whose file was deleted.
+    const pMissingAdd = runCli(["attach", repoDir, "--add-rule", "nonexistent"], { LLMYARD_HOME: yardDir });
+    assert.equal(pMissingAdd.status, 1);
+    assert.match(pMissingAdd.json.error, /does not exist/);
+
+    const staleRuleFile = join(yardDir, "rules", "stale-rule.md");
+    writeFileSync(staleRuleFile, "# Stale\n", "utf8");
+    assert.equal(
+      runCli(["attach", repoDir, "--rule", "evidence", "--rule", "stale-rule"], { LLMYARD_HOME: yardDir }).status,
+      0,
+    );
+    rmSync(staleRuleFile);
+
+    const pAdd = runCli(["attach", repoDir, "--add-rule", "git-workflow"], { LLMYARD_HOME: yardDir });
+    assert.equal(pAdd.status, 0, pAdd.stderr);
+    assert.deepEqual(
+      pAdd.json.rule_files.map((f) => f.split("/").pop()),
+      ["base.md", "evidence.md", "stale-rule.md", "git-workflow.md"],
+    );
+
+    const pRm = runCli(["attach", repoDir, "--rm-rule", "stale-rule", "--rm-rule", "evidence"], {
+      LLMYARD_HOME: yardDir,
+    });
+    assert.equal(pRm.status, 0, pRm.stderr);
+    assert.deepEqual(
+      pRm.json.rule_files.map((f) => f.split("/").pop()),
+      ["base.md", "git-workflow.md"],
+    );
+
+    // Conflict checks on attach.
+    const pClearRm = runCli(["attach", repoDir, "--clear-rules", "--rm-rule", "git-workflow"], {
+      LLMYARD_HOME: yardDir,
+    });
+    assert.equal(pClearRm.status, 1);
+    assert.match(pClearRm.json.error, /cannot combine --clear-rules with --add-rule or --rm-rule/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

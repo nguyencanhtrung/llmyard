@@ -1,0 +1,149 @@
+# `llmyard` CLI Reference
+
+All commands output JSON by default (except `llmyard resume`, which defaults to compact Markdown unless `--json` is passed).
+
+## Exit Codes
+
+- `0`: Command succeeded (or `llmyard resume`, which always exits `0` and prints any error in its output).
+- `1`: Command error (emits `{"error": "..."}` to `stderr`), or `llmyard doctor` reported at least one `error` finding.
+
+---
+
+## Global Options & Environment
+
+| Flag / Env | Description |
+| :--- | :--- |
+| `--yard <dir>` | Override Yard directory for this invocation |
+| `LLMYARD_HOME` | Yard directory (default `~/.llmyard`, may be a symlink) |
+| `-h`, `--help` | Show CLI usage summary |
+| `-v`, `--version` | Print installed `llmyard` version |
+
+---
+
+## Commands
+
+### `llmyard init [dir]`
+Create `<yard>/yard.yaml`, 5 starter rules (`base`, `git-workflow`, `evidence`, `verification`, `review`), and `state/`. Safe to re-run (only creates missing files).
+
+```bash
+llmyard init
+llmyard init ~/my-yard
+```
+
+---
+
+### `llmyard cluster set <name>`
+Create or update a domain cluster in `yard.yaml` (preserves comments and untouched fields). Validates that every rule in `--rule` / `--add-rule` exists under `<yard>/rules/<name>.md` and that `--wiki` points to an existing directory.
+
+**Options:**
+- `--rule <name>` *(repeatable)*: Replace the cluster's rule list
+- `--add-rule <name>` *(repeatable)*: Add a rule to the existing list
+- `--rm-rule <name>` *(repeatable)*: Remove a rule from the existing list
+- `--email <addr>` / `--clear-email`: Set or remove cluster `email`
+- `--wiki <path>` / `--clear-wiki`: Set (resolved relative to cwd) or remove cluster `wiki`
+- `--clear-rules`: Remove all cluster rules
+
+```bash
+llmyard cluster set studio --rule git-workflow --rule evidence --email dev@example.com
+llmyard cluster set studio --add-rule verification
+llmyard cluster set studio --rm-rule evidence --clear-wiki
+```
+
+---
+
+### `llmyard cluster rm <name>`
+Delete an unused cluster from `yard.yaml`. Refuses if any attached project still references it.
+
+```bash
+llmyard cluster rm studio
+```
+
+---
+
+### `llmyard attach <path>`
+Register or update a repository from its main checkout (refuses linked Git worktrees). Creates `state/<id>/`, inserts path-free `<!-- llmyard:start/end -->` managed blocks into enabled provider entrypoints (`CLAUDE.md`, `AGENTS.md`), and sets `git config --local user.email` when an `email` resolves (with `--clear-email` or `--clear-cluster`, `git config` updates if an `email` still resolves, and leaves existing repo-local config untouched if none resolves). Validates that every rule in `--rule` / `--add-rule` exists under `<yard>/rules/<name>.md` and that `--wiki` points to an existing directory.
+
+**Options:**
+- `--id <id>`: Custom project ID (default: directory basename)
+- `--cluster <name>` / `--clear-cluster`: Assign or clear cluster
+- `--rule <name>` *(repeatable)*: Replace project-level `rules`
+- `--add-rule <name>` *(repeatable)*: Add a project-level rule
+- `--rm-rule <name>` *(repeatable)*: Remove a project-level rule
+- `--email <addr>` / `--clear-email`: Override or clear project `email`
+- `--wiki <path>` / `--clear-wiki`: Override or clear project `wiki`
+- `--clear-rules`: Remove all project-level rules
+
+```bash
+llmyard attach /path/to/app --cluster studio --rule verification
+llmyard attach /path/to/app --add-rule evidence --rm-rule verification
+llmyard attach /path/to/app --clear-email --clear-cluster
+```
+
+---
+
+### `llmyard detach <path|id>`
+Remove managed blocks and the project's entry in `yard.yaml` while preserving `state/<id>/`.
+
+```bash
+llmyard detach /path/to/app
+llmyard detach my-app
+```
+
+---
+
+### `llmyard resolve [<id> | --path <dir>]`
+Resolve project routing (`id`, `path`, `cwd`, `cluster`, `rule_files`, `state_dir`, `wiki`, `email`, `branch`, `handoff`, `owner_file`). Works from any linked Git worktree via `git rev-parse --git-common-dir`.
+
+```bash
+llmyard resolve --path .
+llmyard resolve my-app
+```
+
+---
+
+### `llmyard resume [--path <dir>]`
+Assemble a bounded, read-only crash-recovery and context-sharing packet combining `resolve`, `OWNER.md`, `CONTEXT.md`, `branches/<branch-key>.md` (with `+ahead/-behind` staleness and `state_dir` writability check), read-only Git worktree state, `llmtop sessions` tail, and fail-closed `gitleaks stdin --redact`. Always exits `0` (with Git-only fallback if unregistered).
+
+**Options:**
+- `--path <dir>`: Target directory (default: `.`)
+- `--brief`: Compact ~55-line Markdown packet (ideal for `SessionStart` hooks)
+- `--diff`: Include capped staged/unstaged diff hunks
+- `--json`: Output structured JSON
+
+```bash
+llmyard resume --path . --brief
+llmyard resume --path . --diff
+llmyard resume --path . --json
+```
+
+---
+
+### `llmyard prune [<id> | --path <dir>]`
+Inspect `state/<id>/branches/*.md` and report orphaned branch handoffs (where no active local branch or worktree maps to `<branch-key>`). Defaults to dry-run; fails closed when a checkout is missing or unverifiable.
+
+**Options:**
+- `--older-than <Nd>`: Only mark orphans whose file mtime is at least `N` days old (e.g. `14d`)
+- `--apply`: Delete orphaned files
+
+```bash
+llmyard prune
+llmyard prune my-app --older-than 7d --apply
+```
+
+---
+
+### `llmyard list`
+List configured `clusters`, available `rules` in `<yard>/rules/`, and attached `projects`.
+
+```bash
+llmyard list
+```
+
+---
+
+### `llmyard doctor`
+Run mechanical health checks across `yard.yaml`, rule files, symlinks, committed managed blocks on `HEAD`, `state_dir` writability, orphaned branch handoffs, external state line budgets (see [Core Concepts](CONCEPTS.md#6-external-state--managed-block)), and host tools (`git`, `gitleaks`, `wt`, `llmtop`). Exits `1` when any `error` finding is reported.
+
+```bash
+llmyard doctor
+```

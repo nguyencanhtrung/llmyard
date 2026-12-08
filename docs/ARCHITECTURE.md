@@ -13,13 +13,13 @@
 ```text
 <yard>/
 ├── yard.yaml                              # Single config + project registry file
-├── OWNER.md                               # Optional (<=60 lines); user-level preferences
+├── OWNER.md                               # Optional; user-level preferences
 ├── rules/
 │   ├── base.md                            # Required; always included first
 │   └── <name>.md                          # Included when listed in rules:
 └── state/<project-id>/
-    ├── CONTEXT.md                         # Optional (<=150 lines); durable project snapshot
-    └── branches/<branch-key>.md           # Optional (<=120 lines); active branch/worktree handoff
+    ├── CONTEXT.md                         # Optional; durable project snapshot
+    └── branches/<branch-key>.md           # Optional; active branch/worktree handoff
 ```
 
 ## 3. `yard.yaml` Schema & Merge Rules
@@ -29,7 +29,7 @@ A single `yard.yaml` holds both configuration and the project registry. The CLI 
 - **Yard keys:** `{version, providers, email, clusters, projects}`
 - **Cluster keys:** `{rules, wiki, email}`
 - **Project keys:** `{id, path, cluster, rules, wiki, email}` (unknown keys fail `doctor`)
-- **Merge rule:** `rule_files = dedupe([base] + cluster.rules + project.rules)`; scalar fields (`wiki`, `email`) resolve closest-wins (`project → cluster → yard`).
+- **Merge rule:** See [Core Concepts](CONCEPTS.md#4-rules-yardrulesnamemd) and [Wiki & Email](CONCEPTS.md#5-wiki--git-email-closest-wins-inheritance) for `rule_files`, `wiki`, and `email` resolution.
 
 ```yaml
 version: 1
@@ -68,18 +68,9 @@ Before work, run `llmyard resume --path .` (if missing, run `git status` and `gi
 
 Because the block carries no local paths and `resolve` uses `git rev-parse --git-common-dir`, it works inside any Git worktree automatically. `detach` removes the managed block and `yard.yaml` entry while preserving `state/<id>/`.
 
-## 5. CLI Surface (JSON output by default)
+## 5. CLI Surface & `resolve` Contract
 
-| Command | Behavior |
-| :--- | :--- |
-| `llmyard init [dir]` | Create `yard.yaml`, 5 starter rules (`base`, `git-workflow`, `evidence`, `verification`, `review`), and `state/` |
-| `llmyard attach <path> [--id X] [--cluster C] [--rule R]... [--email E] [--wiki W]` | Idempotently register repo, insert managed block, set `user.email`, create `state/<id>/` (refuses linked worktrees; run on main checkout) |
-| `llmyard detach <path\|id>` | Remove managed block and `yard.yaml` entry; keep `state/<id>/` |
-| `llmyard resolve [<id> \| --path <dir>]` | Resolve repo or worktree via `--git-common-dir` (fallback: path prefix) |
-| `llmyard resume [--path <dir>] [--brief] [--diff] [--json]` | Read-only crash-recovery & cross-provider context packet (always exits 0; fail-closed Gitleaks redaction) |
-| `llmyard prune [<id> \| --path <dir>] [--older-than <Nd>] [--apply]` | Dry-run (or `--apply`) cleanup of orphaned `branches/<branch-key>.md` handoffs |
-| `llmyard list` | List configured `clusters`, available `rules`, and attached `projects` |
-| `llmyard doctor` | Validate schema + unknown keys, paths, `rule_files`, managed blocks, uncommitted blocks, `state_dir` writability, orphaned handoffs, line budgets, `user.email`, `wiki`, and host tools |
+All CLI commands (`init`, `cluster set`, `cluster rm`, `attach`, `detach`, `resolve`, `resume`, `prune`, `list`, `doctor`) output JSON by default except `resume`, which outputs compact Markdown unless `--json` is passed. See [CLI Reference](COMMANDS.md) for flags and examples.
 
 `resolve` output (11 keys):
 
@@ -103,27 +94,13 @@ Because the block carries no local paths and `resolve` uses `git rev-parse --git
 
 - **Branch isolation (`branches/<branch-key>.md`):** Parallel worktrees never clobber each other's handoff. `branchKeyFor` maps `/` to `__`, detached worktrees to `detached-<worktree-basename>-<sha8>`, and disambiguates collisions with an 8-char SHA-256 suffix. Nested repos or submodules inside an attached project resolve with `branch: null` and `handoff: null` so they do not share or clobber the outer project's branch handoffs.
 - **Fail-closed redaction:** `llmyard resume` pipes free-text fields (`owner`, `context`, `handoff`, `diff_hunks`, `llmtop.session.title`, `llmtop.tail`) through `gitleaks stdin --redact`. If `gitleaks` is missing, errors, or flags a leak, those fields are redacted fail-closed.
-- **Claude `SessionStart` hook (`~/.claude/settings.json`):**
-  ```json
-  {
-    "hooks": {
-      "SessionStart": [
-        {
-          "matcher": "startup|resume|compact",
-          "hooks": [{ "type": "command", "command": "llmyard resume --path . --brief" }]
-        }
-      ]
-    }
-  }
-  ```
-- **Sandbox writable-root config:** Because `state_dir` lives outside the repo, grant write access to `~/.llmyard/state` (e.g. Codex `sandbox_workspace_write.writable_roots = ["~/.llmyard/state"]` in `~/.codex/config.toml`, or Claude Code `permissions.additionalDirectories` / writable-root settings).
-- **Single-machine vs multi-machine scope:** `llmyard` is single-machine local-first (`~/.llmyard` + local `llmtop` + local `git`). Multi-machine sharing requires syncing `<yard>/` (excluding secrets) or promoting durable facts into the repo itself.
+- **Provider hooks, sandbox & scope:** See [User Guide — Hooks & Sandbox Setup](GUIDE.md#2-hooks--sandbox-setup) and [Multi-Machine Scope](GUIDE.md#8-multi-machine-scope).
 
 ## 7. Non-Normative Markdown Conventions
 
 The CLI does not parse or enforce these files; agents and skills manage them by convention:
 
-- `state/<id>/CONTEXT.md` (current snapshot & index), `JOURNAL.md` (append-only), `HANDOFF.md` (single-slot baton), `memory/*.md`, `specs/`
+- Optional state files: `JOURNAL.md` (append-only), `memory/*.md`, `specs/`
 - `rules/review.md` (review-only standards; omitted from `rules:` so it is not auto-loaded during implementation)
 - Optional `steering/` and `templates/` directories referenced by rules on demand
 

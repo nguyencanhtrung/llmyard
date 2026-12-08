@@ -2,6 +2,8 @@
 import { parseArgs } from "node:util";
 import {
   cmdAttach,
+  cmdClusterRm,
+  cmdClusterSet,
   cmdDetach,
   cmdDoctor,
   cmdInit,
@@ -18,17 +20,30 @@ const VERSION = "0.1.3";
 const HELP = `llmyard v${VERSION} — File-first, multi-project AI coding harness
 
 Usage:
-  llmyard init [dir] [--yard <dir>]
-  llmyard attach <path> [--id <id>] [--cluster <name>] [--rule <name>]... [--email <addr>] [--wiki <path>] [--yard <dir>]
-  llmyard detach <path|id> [--yard <dir>]
-  llmyard resolve [<id> | --path <dir>] [--yard <dir>]
-  llmyard resume [--path <dir>] [--brief] [--diff] [--json] [--yard <dir>]
-  llmyard prune [<id> | --path <dir>] [--older-than <Nd>] [--apply] [--yard <dir>]
-  llmyard list [--yard <dir>]
-  llmyard doctor [--yard <dir>]
+  llmyard init [dir]
+  llmyard cluster set <name> [options]
+  llmyard cluster rm <name>
+  llmyard attach <path> [options]
+  llmyard detach <path|id>
+  llmyard resolve [<id> | --path <dir>]
+  llmyard resume [--path <dir>] [--brief] [--diff] [--json]
+  llmyard prune [<id> | --path <dir>] [--older-than <Nd>] [--apply]
+  llmyard list
+  llmyard doctor
 
-Environment:
-  LLMYARD_HOME    Yard directory (default: ~/.llmyard)
+Common options:
+  --yard <dir>             Override Yard directory (env: LLMYARD_HOME)
+  --rule <name>            Replace rule list (repeatable)
+  --add-rule <name>        Add rule(s) (repeatable; combinable with --rm-rule)
+  --rm-rule <name>         Remove rule(s) (repeatable)
+  --email <addr>           Set Git user.email (cluster set / attach)
+  --wiki <path>            Set wiki path (cluster set / attach)
+  --clear-rules            Clear rules (cluster set / attach)
+  --clear-email            Clear email (cluster set / attach)
+  --clear-wiki             Clear wiki (cluster set / attach)
+  --id <id>                Project ID (attach / resolve / prune)
+  --cluster <name>         Assign cluster (attach)
+  --clear-cluster          Clear cluster (attach)
 `;
 
 const CLI_OPTIONS = {
@@ -36,8 +51,14 @@ const CLI_OPTIONS = {
   id: { type: "string" },
   cluster: { type: "string" },
   rule: { type: "string", multiple: true },
+  "add-rule": { type: "string", multiple: true },
+  "rm-rule": { type: "string", multiple: true },
   email: { type: "string" },
   wiki: { type: "string" },
+  "clear-cluster": { type: "boolean" },
+  "clear-rules": { type: "boolean" },
+  "clear-email": { type: "boolean" },
+  "clear-wiki": { type: "boolean" },
   path: { type: "string" },
   brief: { type: "boolean" },
   diff: { type: "boolean" },
@@ -62,6 +83,65 @@ function isResumeInvocation(args: string[]): boolean {
   }
 }
 
+const STRING_OPTION_KEYS = [
+  "yard",
+  "id",
+  "cluster",
+  "email",
+  "wiki",
+  "path",
+  "older-than",
+] as const;
+
+const MULTI_STRING_OPTION_KEYS = ["rule", "add-rule", "rm-rule"] as const;
+
+function assertNonEmptyOptionValues(values: Record<string, unknown>): void {
+  for (const key of STRING_OPTION_KEYS) {
+    const val = values[key];
+    if (typeof val === "string" && val.trim() === "") {
+      throw new Error(`--${key} cannot be empty`);
+    }
+  }
+  for (const key of MULTI_STRING_OPTION_KEYS) {
+    const arr = values[key];
+    if (Array.isArray(arr)) {
+      for (const val of arr) {
+        if (typeof val === "string" && val.trim() === "") {
+          throw new Error(`--${key} cannot be empty`);
+        }
+      }
+    }
+  }
+}
+
+function assertAllowedFlags(
+  values: Record<string, unknown>,
+  allowed: Set<string>,
+  cmdLabel: string,
+): void {
+  for (const [key, val] of Object.entries(values)) {
+    if (val !== undefined && !allowed.has(key)) {
+      throw new Error(`${cmdLabel} does not accept --${key}`);
+    }
+  }
+}
+
+const CLUSTER_SET_ALLOWED = new Set([
+  "yard",
+  "rule",
+  "add-rule",
+  "rm-rule",
+  "email",
+  "wiki",
+  "clear-rules",
+  "clear-email",
+  "clear-wiki",
+  "help",
+  "version",
+]);
+
+const CLUSTER_RM_ALLOWED = new Set(["yard", "help", "version"]);
+
 function main(): void {
   const { values, positionals } = parseArgs({
     args: process.argv.slice(2),
@@ -79,6 +159,8 @@ function main(): void {
     console.log(HELP);
     return;
   }
+
+  assertNonEmptyOptionValues(values);
 
   if (cmd === "init") {
     const targetYard = resolveYardHome(positionals[1] ?? values.yard);
@@ -101,11 +183,47 @@ function main(): void {
         id: values.id,
         cluster: values.cluster,
         rules: values.rule,
+        addRules: values["add-rule"],
+        rmRules: values["rm-rule"],
         email: values.email,
         wiki: values.wiki,
+        clearCluster: values["clear-cluster"],
+        clearRules: values["clear-rules"],
+        clearEmail: values["clear-email"],
+        clearWiki: values["clear-wiki"],
       });
       console.log(JSON.stringify(result, null, 2));
       return;
+    }
+    case "cluster": {
+      const sub = positionals[1];
+      const name = positionals[2];
+      if (positionals.length > 3) {
+        throw new Error(`cluster ${sub ?? ""} accepts only <name>, got extra argument "${positionals[3]}"`);
+      }
+      if (sub === "set") {
+        if (!name) throw new Error("cluster set requires <name>");
+        assertAllowedFlags(values, CLUSTER_SET_ALLOWED, "cluster set");
+        const result = cmdClusterSet(yardDir, name, {
+          rules: values.rule,
+          addRules: values["add-rule"],
+          rmRules: values["rm-rule"],
+          email: values.email,
+          wiki: values.wiki,
+          clearRules: values["clear-rules"],
+          clearEmail: values["clear-email"],
+          clearWiki: values["clear-wiki"],
+        });
+        console.log(JSON.stringify(result, null, 2));
+        return;
+      }
+      if (sub === "rm") {
+        if (!name) throw new Error("cluster rm requires <name>");
+        assertAllowedFlags(values, CLUSTER_RM_ALLOWED, "cluster rm");
+        console.log(JSON.stringify(cmdClusterRm(yardDir, name), null, 2));
+        return;
+      }
+      throw new Error(`Unknown cluster subcommand: ${sub ?? "(missing)"}. Expected "set" or "rm".`);
     }
     case "detach": {
       const target = positionals[1];
