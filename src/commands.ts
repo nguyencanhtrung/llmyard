@@ -1077,6 +1077,13 @@ export function cmdList(yardDir: string): ListReport {
   const { config } = loadYard(resolvedYard);
 
   const clusters = Object.keys(config.clusters ?? {}).sort();
+  const props = (c: ClusterConfig): ClusterConfig => ({
+    ...(c.rules ? { rules: c.rules } : {}),
+    ...(c.email ? { email: c.email } : {}),
+    ...(c.wiki ? { wiki: resolveYardRelative(resolvedYard, c.wiki) } : {}),
+  });
+  const cluster_configs: Record<string, ClusterConfig> = {};
+  for (const name of clusters) cluster_configs[name] = props(config.clusters?.[name] ?? {});
   const rulesDir = join(resolvedYard, "rules");
   const rules = existsSync(rulesDir)
     ? readdirSync(rulesDir)
@@ -1089,11 +1096,15 @@ export function cmdList(yardDir: string): ListReport {
     id: p.id,
     cluster: p.cluster ?? null,
     path: resolveYardRelative(resolvedYard, p.path),
+    ...props(p),
   }));
 
   return {
     yard: resolvedYard,
+    email: config.email ?? null,
+    providers: config.providers ?? [...DEFAULT_PROVIDERS],
     clusters,
+    cluster_configs,
     rules,
     projects,
   };

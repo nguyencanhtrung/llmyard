@@ -14,6 +14,7 @@ import {
   statSync,
   symlinkSync,
   utimesSync,
+  appendFileSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1891,11 +1892,32 @@ test("commands print human-readable tree text by default, color only on demand, 
     const attach = runCliRaw(["attach", repoDir, "--cluster", "web"], env).stdout;
     assert.match(attach, /^✓ Attached app → ~\/app @web\n {2}└─ entrypoints {2}.*CLAUDE\.md \(\w+\)/);
 
+    // Second project in the cluster with its own rules and an email overriding the cluster's.
+    assert.equal(runCliRaw(["cluster", "set", "web", "--email", "team@example.com"], env).status, 0);
+    const apiDir = join(root, "api");
+    initGitRepo(apiDir);
+    assert.equal(
+      runCliRaw(["attach", apiDir, "--cluster", "web", "--rule", "review", "--email", "me@example.com"], env).status,
+      0,
+    );
+
+    const listNoEmail = runCliRaw(["list"], env);
+    assert.match(listNoEmail.stdout, /^◆ Yard {2}~\/yard\n {2}└─ providers {2}claude, codex, antigravity\n▸ Rules/);
+    assert.equal(runCliRaw(["list", "--json"], env).json.email, null);
+    appendFileSync(join(yardDir, "yard.yaml"), "\nemail: yard@example.com\n", "utf8");
+
     const list = runCliRaw(["list"], env);
     assert.equal(list.json, null);
     assert.ok(!list.stdout.includes(ESC), "no ANSI when stdout is not a TTY");
-    assert.match(list.stdout, /^◆ Yard {2}~\/yard\n▸ Rules \(\d+\)\n {2}├─ base/);
-    assert.match(list.stdout, /▸ Clusters \(1\)\n {2}└─ web\n▸ Projects \(1\)\n {2}└─ app @web {2}~\/app$/m);
+    assert.match(list.stdout, /^◆ Yard {2}~\/yard\n {2}├─ email {6}yard@example\.com\n {2}└─ providers {2}claude, codex, antigravity\n▸ Rules \(\d+\)\n {2}├─ base/);
+    assert.match(
+      list.stdout,
+      /▸ Clusters \(1\)\n {2}└─ web\n {5}├─ rules {2}base\n {5}└─ email {2}team@example\.com\n/,
+    );
+    assert.match(
+      list.stdout,
+      /▸ Projects \(2\)\n {2}├─ app @web {2}~\/app\n {2}└─ api @web {2}~\/api\n {5}├─ rules {2}\+ review\n {5}└─ email {2}me@example\.com \(overrides web\)\n$/,
+    );
 
     const resolveOut = runCliRaw(["resolve", "--path", repoDir], env).stdout;
     assert.match(resolveOut, /^app on main\n {2}├─ path {5}~\/app/);
@@ -1913,7 +1935,19 @@ test("commands print human-readable tree text by default, color only on demand, 
     assert.ok(runCliRaw(["list", "--json"], { ...env, FORCE_COLOR: "1" }).json, "--json never colored");
 
     // --json keeps the machine-readable contract.
-    assert.deepEqual(runCliRaw(["list", "--json"], env).json.projects.map((p) => p.id), ["app"]);
+    const listJson = runCliRaw(["list", "--json"], env).json;
+    assert.deepEqual(listJson.projects.map((p) => p.id), ["app", "api"]);
+    assert.equal(listJson.email, "yard@example.com");
+    assert.deepEqual(listJson.providers, ["claude", "codex", "antigravity"]);
+    assert.deepEqual(listJson.clusters, ["web"]);
+    assert.deepEqual(listJson.cluster_configs, { web: { rules: ["base"], email: "team@example.com" } });
+    assert.deepEqual(listJson.projects[1], {
+      id: "api",
+      cluster: "web",
+      path: apiDir,
+      rules: ["review"],
+      email: "me@example.com",
+    });
     assert.equal(runCliRaw(["cluster", "rm", "nope", "--json"], env).status, 1);
 
     // Errors: plain text on stderr by default, JSON with --json.

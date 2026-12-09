@@ -181,9 +181,16 @@ export interface DoctorReport {
 
 export interface ListReport {
   yard: string;
+  /** Yard-level default email from yard.yaml. */
+  email: string | null;
+  /** Effective providers (yard.yaml `providers`, else the defaults). */
+  providers: string[];
   clusters: string[];
+  /** Properties set on each cluster in yard.yaml (wiki resolved to an absolute path). */
+  cluster_configs: Record<string, ClusterConfig>;
   rules: string[];
-  projects: Array<{ id: string; cluster: string | null; path: string }>;
+  /** `rules`/`email`/`wiki` appear only when set on the project itself (wiki absolute). */
+  projects: Array<{ id: string; cluster: string | null; path: string } & ClusterConfig>;
 }
 
 export interface ClusterSetResult {
