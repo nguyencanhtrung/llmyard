@@ -22,7 +22,7 @@ llmyard init
 After initialization, customize your central Yard (`$LLMYARD_HOME`, default `~/.llmyard`):
 
 - **`~/.llmyard/OWNER.md`** *(optional, see [External State](CONCEPTS.md#6-external-state--managed-block))*: cross-project preferences (communication style, standing approvals, rules you never want repeated).
-- **`~/.llmyard/yard.yaml`** or via CLI: configure default `email`, domain [clusters](CONCEPTS.md#2-cluster-clustersname) (`llmyard cluster create` / `set` / `rm` / `delete`), and attached `projects` — see [CLI Reference](COMMANDS.md).
+- **`~/.llmyard/yard.yaml`** or via CLI: configure Yard defaults (`llmyard yard set` / `llmyard yard rm`), domain [clusters](CONCEPTS.md#2-cluster-clustersname) (`llmyard cluster create` / `set` / `rm` / `delete`), and attached `projects` (`llmyard project set` / `rm` / `mv`, `llmyard sync`) — see [CLI Reference](COMMANDS.md).
 
 ---
 

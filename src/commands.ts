@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -35,6 +36,7 @@ import {
 import {
   inspectManagedBlock,
   previewManagedBlockRemoval,
+  previewManagedBlockUpsert,
   removeManagedBlock,
   upsertManagedBlock,
 } from "./managed-block.js";
@@ -56,13 +58,17 @@ import {
   type ParsedProject,
   type ProjectConfig,
   type ProjectMutationResult,
+  type ProjectMvResult,
   type PruneCandidate,
   type PruneReport,
   type RedactionReport,
   type ResolveResult,
   type ResumeReport,
   type SiblingWorktreeSummary,
+  type SyncProjectReport,
+  type SyncReport,
   type YardConfig,
+  type YardMutationResult,
 } from "./types.js";
 import {
   assertValidSlug,
@@ -347,6 +353,9 @@ export function cmdAttach(
   }
   const { doc, config, findings } = loadYard(yardDir);
   assertCleanYardForWrite(findings, yardDir);
+  if (!isMap(doc.contents)) {
+    throw new Error("yard.yaml root must be a mapping");
+  }
 
   const absTarget = canonicalPath(targetPath);
   if (!existsSync(absTarget)) {
@@ -489,6 +498,9 @@ export function cmdClusterCreate(
   assertValidSlug(name, "cluster name");
   const { doc, config, findings } = loadYard(yardDir);
   assertCleanYardForWrite(findings, yardDir);
+  if (!isMap(doc.contents)) {
+    throw new Error("yard.yaml root must be a mapping");
+  }
 
   if (config.clusters && Object.hasOwn(config.clusters, name)) {
     throw new Error(`Cluster "${name}" already exists; use "llmyard cluster set ${name}" to update it.`);
@@ -542,8 +554,8 @@ function syncClusterMemberEmails(
     const projectAbs = resolveYardRelative(yardDir, p.path);
     if (!existsSync(projectAbs)) continue;
     const gitInfo = inspectGitRepo(projectAbs);
-    if (!gitInfo || gitInfo.toplevel !== projectAbs) continue;
-    const resolved = resolveProjectConfig(yardDir, updatedConfig, p, projectAbs);
+    if (!gitInfo || gitInfo.isLinkedWorktree || gitInfo.toplevel !== projectAbs) continue;
+    const resolved = resolveProjectConfig(yardDir, updatedConfig, p, projectAbs, gitInfo);
     if (resolved.email) {
       setLocalGitEmail(projectAbs, resolved.email);
     }
@@ -559,6 +571,9 @@ export function cmdClusterSet(
   assertValidSlug(name, "cluster name");
   const { doc, config, findings } = loadYard(yardDir);
   assertCleanYardForWrite(findings, yardDir);
+  if (!isMap(doc.contents)) {
+    throw new Error("yard.yaml root must be a mapping");
+  }
 
   const existing =
     config.clusters && Object.hasOwn(config.clusters, name) ? config.clusters[name]! : null;
@@ -628,6 +643,9 @@ export function cmdClusterRm(
 
   const { doc, config, findings } = loadYard(yardDir);
   assertCleanYardForWrite(findings, yardDir);
+  if (!isMap(doc.contents)) {
+    throw new Error("yard.yaml root must be a mapping");
+  }
 
   const existing =
     config.clusters && Object.hasOwn(config.clusters, name) ? config.clusters[name]! : null;
@@ -679,6 +697,9 @@ export function cmdClusterDelete(yardDir: string, name: string): ClusterDeleteRe
   assertValidSlug(name, "cluster name");
   const { doc, config, findings } = loadYard(yardDir);
   assertCleanYardForWrite(findings, yardDir);
+  if (!isMap(doc.contents)) {
+    throw new Error("yard.yaml root must be a mapping");
+  }
 
   if (!config.clusters || !Object.hasOwn(config.clusters, name)) {
     throw new Error(`Cluster "${name}" is not defined in yard.yaml`);
@@ -713,6 +734,9 @@ export function cmdProjectSet(
 ): ProjectMutationResult {
   const { doc, config, findings } = loadYard(yardDir);
   assertCleanYardForWrite(findings, yardDir);
+  if (!isMap(doc.contents)) {
+    throw new Error("yard.yaml root must be a mapping");
+  }
 
   const existing = findRegisteredProject(yardDir, config.projects ?? [], targetOrId);
 
@@ -796,6 +820,9 @@ export function cmdProjectRm(
 
   const { doc, config, findings } = loadYard(yardDir);
   assertCleanYardForWrite(findings, yardDir);
+  if (!isMap(doc.contents)) {
+    throw new Error("yard.yaml root must be a mapping");
+  }
 
   const existing = findRegisteredProject(yardDir, config.projects ?? [], targetOrId);
 
@@ -857,6 +884,410 @@ export function cmdProjectRm(
   };
 }
 
+/** Validate provider names against PROVIDER_ENTRYPOINTS. */
+function validateProviders(providers: string[]): void {
+  const valid = Object.keys(PROVIDER_ENTRYPOINTS);
+  for (const p of providers) {
+    if (!Object.hasOwn(PROVIDER_ENTRYPOINTS, p)) {
+      throw new Error(`Unknown provider "${p}". Valid providers: ${valid.join(", ")}`);
+    }
+  }
+}
+
+/** Sync local git user.email on projects inheriting Yard-level email. */
+function syncYardMemberEmails(yardDir: string, config: YardConfig, nextEmail: string): void {
+  const updatedConfig: YardConfig = { ...config, email: nextEmail };
+  for (const p of config.projects ?? []) {
+    if (p.email) continue;
+    if (p.cluster && config.clusters?.[p.cluster]?.email) continue;
+    const projectAbs = resolveYardRelative(yardDir, p.path);
+    if (!existsSync(projectAbs)) continue;
+    const gitInfo = inspectGitRepo(projectAbs);
+    if (!gitInfo || gitInfo.isLinkedWorktree || gitInfo.toplevel !== projectAbs) continue;
+    const resolved = resolveProjectConfig(yardDir, updatedConfig, p, projectAbs, gitInfo);
+    if (resolved.email) {
+      setLocalGitEmail(projectAbs, resolved.email);
+    }
+  }
+}
+
+/** Update yard-level email and/or providers in yard.yaml. */
+export function cmdYardSet(
+  yardDir: string,
+  opts: { email?: string; providers?: string[] },
+): YardMutationResult {
+  const { doc, config, findings } = loadYard(yardDir);
+  assertCleanYardForWrite(findings, yardDir);
+  if (!isMap(doc.contents)) {
+    throw new Error("yard.yaml root must be a mapping");
+  }
+
+  const currentProviders = config.providers ?? [...DEFAULT_PROVIDERS];
+  let nextProviders = currentProviders;
+  if (opts.providers && opts.providers.length > 0) {
+    validateProviders(opts.providers);
+    const seen = new Set<string>();
+    const merged: string[] = [];
+    for (const p of [...currentProviders, ...opts.providers]) {
+      if (seen.has(p)) continue;
+      seen.add(p);
+      merged.push(p);
+    }
+    nextProviders = merged;
+  }
+
+  const nextEmail = opts.email ?? config.email;
+  const providersChanged = !arraysEqual(nextProviders, currentProviders);
+  let yamlChanged = false;
+
+  if (syncField(doc.contents as YAMLMap, "email", nextEmail, config.email)) yamlChanged = true;
+  if (opts.providers && opts.providers.length > 0) {
+    if (!arraysEqual(nextProviders, config.providers)) {
+      const seq = doc.createNode(nextProviders) as YAMLSeq;
+      seq.flow = true;
+      doc.set("providers", seq);
+      yamlChanged = true;
+    }
+  }
+
+  if (yamlChanged) {
+    saveYard(yardDir, doc);
+  }
+
+  if (opts.email !== undefined) {
+    syncYardMemberEmails(yardDir, config, opts.email);
+  }
+
+  return {
+    yard: canonicalPath(yardDir),
+    action: yamlChanged ? "updated" : "unchanged",
+    email: nextEmail ?? null,
+    providers: nextProviders,
+    providers_changed: providersChanged,
+  };
+}
+
+/** Remove yard-level email and/or specific providers from yard.yaml. */
+export function cmdYardRm(
+  yardDir: string,
+  opts: { email?: boolean; providers?: string[] },
+): YardMutationResult {
+  const hasProviders = Boolean(opts.providers && opts.providers.length > 0);
+  if (!opts.email && !hasProviders) {
+    throw new Error("yard rm requires at least one property flag (--email, --provider, --providers)");
+  }
+
+  const { doc, config, findings } = loadYard(yardDir);
+  assertCleanYardForWrite(findings, yardDir);
+  if (!isMap(doc.contents)) {
+    throw new Error("yard.yaml root must be a mapping");
+  }
+
+  const currentProviders = config.providers ?? [...DEFAULT_PROVIDERS];
+  let nextProviders = currentProviders;
+  if (hasProviders) {
+    validateProviders(opts.providers!);
+    const rmSet = new Set<string>();
+    for (const p of opts.providers!) {
+      if (!currentProviders.includes(p)) {
+        throw new Error(`Provider "${p}" is not in the current list (${currentProviders.join(", ")})`);
+      }
+      rmSet.add(p);
+    }
+    nextProviders = currentProviders.filter((p) => !rmSet.has(p));
+    if (nextProviders.length === 0) {
+      throw new Error("Cannot remove all providers; at least one provider must remain enabled");
+    }
+  }
+
+  const nextEmail = opts.email ? undefined : config.email;
+  const providersChanged = !arraysEqual(nextProviders, currentProviders);
+  let yamlChanged = false;
+
+  if (syncField(doc.contents as YAMLMap, "email", nextEmail, config.email)) yamlChanged = true;
+  if (hasProviders && !arraysEqual(nextProviders, config.providers)) {
+    const seq = doc.createNode(nextProviders) as YAMLSeq;
+    seq.flow = true;
+    doc.set("providers", seq);
+    yamlChanged = true;
+  }
+
+  if (yamlChanged) {
+    saveYard(yardDir, doc);
+  }
+
+  return {
+    yard: canonicalPath(yardDir),
+    action: yamlChanged ? "updated" : "unchanged",
+    email: nextEmail ?? null,
+    providers: nextProviders,
+    providers_changed: providersChanged,
+  };
+}
+
+/** Sync managed blocks and git user.email across attached repos (or one project). */
+export function cmdSync(
+  yardDir: string,
+  opts: { id?: string; path?: string; dryRun?: boolean } = {},
+): SyncReport {
+  if (opts.id !== undefined && opts.id.trim() === "") {
+    throw new Error("sync project id cannot be empty");
+  }
+  const { config, findings } = loadYard(yardDir);
+  assertCleanYardForWrite(findings, yardDir);
+
+  const dryRun = Boolean(opts.dryRun);
+  let targets: ParsedProject[];
+  if (opts.id || opts.path) {
+    const res = cmdResolve(yardDir, { id: opts.id, path: opts.path });
+    const match = (config.projects ?? []).find((p) => p.id === res.id);
+    if (!match) {
+      throw new Error(`Project "${res.id}" is not registered in ${join(yardDir, "yard.yaml")}`);
+    }
+    targets = [match];
+  } else {
+    targets = config.projects ?? [];
+  }
+
+  const enabledFilenames = getEnabledEntrypoints(config);
+  const disabledFilenames = Array.from(new Set(Object.values(PROVIDER_ENTRYPOINTS))).filter(
+    (f) => !enabledFilenames.includes(f),
+  );
+
+  const results: SyncProjectReport[] = [];
+  for (const project of targets) {
+    const projectAbs = resolveYardRelative(yardDir, project.path);
+    try {
+      if (!existsSync(projectAbs) || !statSync(projectAbs).isDirectory()) {
+        throw new Error(`Project directory does not exist or is not a directory: ${projectAbs}`);
+      }
+      if (project.cluster && (!config.clusters || !Object.hasOwn(config.clusters, project.cluster))) {
+        throw new Error(`Project "${project.id}" references undefined cluster "${project.cluster}"`);
+      }
+      const gitInfo = inspectGitRepo(projectAbs);
+      if (gitInfo?.isLinkedWorktree) {
+        throw new Error(`Project path is a linked Git worktree (${projectAbs})`);
+      }
+
+      const enabledTargets = dedupeEntrypointPaths(projectAbs, enabledFilenames);
+      const enabledTargetKeys = new Set(enabledTargets.map((ep) => ep.targetKey));
+      const disabledTargets = dedupeEntrypointPaths(projectAbs, disabledFilenames).filter(
+        (ep) => !enabledTargetKeys.has(ep.targetKey) && isPathInside(ep.targetKey, projectAbs),
+      );
+
+      for (const ep of [...enabledTargets, ...disabledTargets]) {
+        if (!isPathInside(ep.targetKey, projectAbs)) {
+          throw new Error(`Entrypoint ${ep.path} resolves outside repository root (${ep.targetKey})`);
+        }
+        const relSegments = relative(projectAbs, ep.targetKey).split(sep);
+        if (
+          relSegments.includes(".git") ||
+          (gitInfo &&
+            (isPathInside(ep.targetKey, gitInfo.gitDir) ||
+              isPathInside(ep.targetKey, gitInfo.commonDir)))
+        ) {
+          throw new Error(`Entrypoint ${ep.path} resolves inside Git internals (${ep.targetKey})`);
+        }
+        const state = inspectManagedBlock(ep.path);
+        const isEnabled = enabledTargetKeys.has(ep.targetKey);
+        if (isEnabled && (state === "duplicate" || state === "malformed")) {
+          throw new Error(`Cannot update ${ep.path}: managed block is ${state}`);
+        }
+        if (!isEnabled && state === "malformed") {
+          throw new Error(`Cannot update ${ep.path}: managed block is ${state}`);
+        }
+      }
+
+      const entrypoints: SyncProjectReport["entrypoints"] = {};
+      for (const ep of enabledTargets) {
+        if (dryRun) {
+          const preview = previewManagedBlockUpsert(ep.path);
+          entrypoints[ep.filename] =
+            preview === "create" ? "created" : preview === "update" ? "updated" : "unchanged";
+        } else {
+          entrypoints[ep.filename] = upsertManagedBlock(ep.path);
+        }
+      }
+      for (const ep of disabledTargets) {
+        const kind = previewManagedBlockRemoval(ep.path);
+        if (kind === "none") continue;
+        if (!dryRun) removeManagedBlock(ep.path);
+        entrypoints[ep.filename] = kind === "delete" ? "deleted" : "edited";
+      }
+
+      const resolved = resolveProjectConfig(yardDir, config, project, projectAbs, gitInfo);
+      let gitEmailStatus: "updated" | "unchanged" | "skipped" = "skipped";
+      if (gitInfo && !gitInfo.isLinkedWorktree && gitInfo.toplevel === projectAbs && resolved.email) {
+        const currentGitEmail = getLocalGitEmail(projectAbs);
+        if (currentGitEmail !== resolved.email) {
+          if (!dryRun) setLocalGitEmail(projectAbs, resolved.email);
+          gitEmailStatus = "updated";
+        } else {
+          gitEmailStatus = "unchanged";
+        }
+      }
+
+      const anyEpChanged = Object.values(entrypoints).some((s) => s !== "unchanged");
+      results.push({
+        id: project.id,
+        path: projectAbs,
+        status: anyEpChanged || gitEmailStatus === "updated" ? "synced" : "unchanged",
+        entrypoints,
+        git_email: gitEmailStatus,
+        resolved_email: resolved.email,
+      });
+    } catch (err) {
+      results.push({
+        id: project.id,
+        path: projectAbs,
+        status: "error",
+        error: err instanceof Error ? err.message : String(err),
+        entrypoints: {},
+        git_email: "skipped",
+        resolved_email: null,
+      });
+    }
+  }
+
+  return {
+    yard: canonicalPath(yardDir),
+    dry_run: dryRun,
+    ok: results.every((r) => r.status !== "error"),
+    projects: results,
+  };
+}
+
+/** Rename a registered project id and/or update its repository path. */
+export function cmdProjectMv(
+  yardDir: string,
+  targetOrId: string,
+  opts: { id?: string; path?: string },
+): ProjectMvResult {
+  if (!opts.id && opts.path === undefined) {
+    throw new Error("project mv requires --id <new-id> and/or --path <new-path>");
+  }
+
+  const { doc, config, findings } = loadYard(yardDir);
+  assertCleanYardForWrite(findings, yardDir);
+  if (!isMap(doc.contents)) {
+    throw new Error("yard.yaml root must be a mapping");
+  }
+
+  const projects = config.projects ?? [];
+  const existing = findRegisteredProject(yardDir, projects, targetOrId);
+  const oldAbs = resolveYardRelative(yardDir, existing.path);
+
+  const newId = opts.id ?? existing.id;
+  assertValidSlug(newId, "project id");
+  if (newId !== existing.id) {
+    const idCollision = projects.find((p) => p.id === newId);
+    if (idCollision) {
+      throw new Error(
+        `Project id "${newId}" is already registered at ${resolveYardRelative(yardDir, idCollision.path)}`,
+      );
+    }
+    const newStateDir = join(yardDir, "state", newId);
+    if (lstatSync(newStateDir, { throwIfNoEntry: false }) !== undefined) {
+      throw new Error(`Cannot rename project "${existing.id}" to "${newId}": state directory already exists (${newStateDir})`);
+    }
+  }
+
+  let newAbs = oldAbs;
+  let storedPath = existing.path;
+  let pathGitInfo = null;
+  if (opts.path !== undefined) {
+    if (opts.path.trim() === "") {
+      throw new Error("--path cannot be empty");
+    }
+    const abs = canonicalPath(opts.path);
+    if (!existsSync(abs) || !statSync(abs).isDirectory()) {
+      throw new Error(`Target path does not exist or is not a directory: ${abs}`);
+    }
+    pathGitInfo = inspectGitRepo(abs);
+    if (pathGitInfo?.isLinkedWorktree) {
+      throw new Error(
+        `Cannot move project to a linked Git worktree (${abs}). Pass the main checkout: ${pathGitInfo.mainCheckout}`,
+      );
+    }
+    newAbs = pathGitInfo ? pathGitInfo.toplevel : abs;
+    const pathCollision = projects.find(
+      (p) => p.id !== existing.id && resolveYardRelative(yardDir, p.path) === newAbs,
+    );
+    if (pathCollision) {
+      throw new Error(`Repository ${newAbs} is already registered as "${pathCollision.id}"`);
+    }
+    storedPath = toProjectPathForYard(yardDir, newAbs);
+  }
+
+  const newStateDir = join(yardDir, "state", newId);
+  if (newId === existing.id && newAbs === oldAbs) {
+    return {
+      yard: canonicalPath(yardDir),
+      old_id: existing.id,
+      id: newId,
+      old_path: oldAbs,
+      path: newAbs,
+      action: "unchanged",
+      state_moved: false,
+      state_dir: newStateDir,
+    };
+  }
+
+  const projectsNode = doc.get("projects", true);
+  if (!isSeq(projectsNode) || existing.sourceIndex >= projectsNode.items.length) {
+    throw new Error(`Project "${existing.id}" node in yard.yaml is missing`);
+  }
+  const existingNode = projectsNode.items[existing.sourceIndex];
+  if (!isMap(existingNode)) {
+    throw new Error(`Project "${existing.id}" node in yard.yaml is not a mapping`);
+  }
+
+  syncField(existingNode, "id", newId, existing.id);
+  syncField(existingNode, "path", storedPath, existing.path);
+
+  const oldStateDir = join(yardDir, "state", existing.id);
+  let stateMoved = false;
+  if (newId !== existing.id && lstatSync(oldStateDir, { throwIfNoEntry: false }) !== undefined) {
+    mkdirSync(join(yardDir, "state"), { recursive: true });
+    renameSync(oldStateDir, newStateDir);
+    stateMoved = true;
+    try {
+      saveYard(yardDir, doc);
+    } catch (err) {
+      renameSync(newStateDir, oldStateDir);
+      throw err;
+    }
+  } else {
+    saveYard(yardDir, doc);
+  }
+
+  if (opts.path !== undefined && existsSync(newAbs)) {
+    const gitInfo = pathGitInfo ?? inspectGitRepo(newAbs);
+    if (gitInfo && !gitInfo.isLinkedWorktree && gitInfo.toplevel === newAbs) {
+      const updatedProject: ProjectConfig = {
+        ...existing,
+        id: newId,
+        path: storedPath,
+      };
+      const resolved = resolveProjectConfig(yardDir, config, updatedProject, newAbs, gitInfo);
+      if (resolved.email) {
+        setLocalGitEmail(newAbs, resolved.email);
+      }
+    }
+  }
+
+  return {
+    yard: canonicalPath(yardDir),
+    old_id: existing.id,
+    id: newId,
+    old_path: oldAbs,
+    path: newAbs,
+    action: "updated",
+    state_moved: stateMoved,
+    state_dir: newStateDir,
+  };
+}
+
 export interface DetachResult {
   id: string;
   path: string;
@@ -865,17 +1296,33 @@ export interface DetachResult {
   removed_blocks: string[];
   /** Subset of removed_blocks whose file was (or would be) deleted because nothing else remained. */
   deleted_files: string[];
-  state_preserved: string;
+  state_preserved: string | null;
+  state_archived?: string | null;
 }
 
-/** Detach a repository by registered id or exact project root path, preserving state/<id>/. */
+function resolveArchiveTarget(yardDir: string, projectId: string): string {
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  const archiveRoot = join(yardDir, "state", ".archive");
+  let candidate = join(archiveRoot, `${projectId}-${stamp}`);
+  let n = 2;
+  while (lstatSync(candidate, { throwIfNoEntry: false }) !== undefined) {
+    candidate = join(archiveRoot, `${projectId}-${stamp}-${n}`);
+    n++;
+  }
+  return candidate;
+}
+
+/** Detach a repository by registered id or exact project root path, preserving or archiving state/<id>/. */
 export function cmdDetach(
   yardDir: string,
   targetOrId: string,
-  opts: { dryRun?: boolean } = {},
+  opts: { dryRun?: boolean; archive?: boolean } = {},
 ): DetachResult {
   const { doc, config, findings } = loadYard(yardDir);
   assertCleanYardForWrite(findings, yardDir);
+  if (!isMap(doc.contents)) {
+    throw new Error("yard.yaml root must be a mapping");
+  }
 
   const projects = config.projects ?? [];
   const dryRun = Boolean(opts.dryRun);
@@ -917,13 +1364,32 @@ export function cmdDetach(
     }
   }
 
+  const stateDir = join(yardDir, "state", match.id);
+  if (opts.archive) {
+    const stateExists = lstatSync(stateDir, { throwIfNoEntry: false }) !== undefined;
+    const archivePath = stateExists ? resolveArchiveTarget(yardDir, match.id) : null;
+    if (!dryRun && stateExists && archivePath) {
+      mkdirSync(join(yardDir, "state", ".archive"), { recursive: true });
+      renameSync(stateDir, archivePath);
+    }
+    return {
+      id: match.id,
+      path: projectAbs,
+      dry_run: dryRun,
+      removed_blocks: removedBlocks,
+      deleted_files: deletedFiles,
+      state_preserved: null,
+      state_archived: archivePath,
+    };
+  }
+
   return {
     id: match.id,
     path: projectAbs,
     dry_run: dryRun,
     removed_blocks: removedBlocks,
     deleted_files: deletedFiles,
-    state_preserved: join(yardDir, "state", match.id),
+    state_preserved: stateDir,
   };
 }
 

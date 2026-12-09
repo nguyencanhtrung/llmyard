@@ -17,9 +17,12 @@
 ├── rules/
 │   ├── base.md                            # Required; always included first
 │   └── <name>.md                          # Included when listed in rules:
-└── state/<project-id>/
-    ├── CONTEXT.md                         # Optional; durable project snapshot
-    └── branches/<branch-key>.md           # Optional; active branch/worktree handoff
+└── state/
+    ├── <project-id>/
+    │   ├── CONTEXT.md                     # Optional; durable project snapshot
+    │   └── branches/<branch-key>.md       # Optional; active branch/worktree handoff
+    └── .archive/                          # Optional; archived state from detach --archive
+        └── <project-id>-<timestamp>/
 ```
 
 ## 3. `yard.yaml` Schema & Merge Rules
@@ -70,7 +73,7 @@ Because the block carries no local paths and `resolve` uses `git rev-parse --git
 
 ## 5. CLI Surface & `resolve` Contract
 
-All CLI commands (`init`, `cluster create/set/rm/delete`, `attach`, `project set/rm`, `detach`, `resolve`, `resume`, `prune`, `list`, `doctor`) print human-readable text by default (`resume` prints compact Markdown) and structured JSON with `--json`. See [CLI Reference](COMMANDS.md) for flags and examples.
+All CLI commands (`init`, `yard set/rm`, `cluster create/set/rm/delete`, `attach`, `project set/rm/mv`, `sync`, `detach`, `resolve`, `resume`, `prune`, `list`, `doctor`) print human-readable text by default (`resume` prints compact Markdown) and structured JSON with `--json`. See [CLI Reference](COMMANDS.md) for flags and examples.
 
 `resolve --json` output (11 keys):
 
@@ -111,7 +114,7 @@ The CLI does not parse or enforce these files; agents and skills manage them by 
 
 ## 9. Deferred (v0.2+, trigger-driven)
 
-- `sync` + core Markdown skills (`orient`, `checkpoint`, `handoff`, `adopt`) when >1 provider needs skill directory syncing
+- Core Markdown skills (`orient`, `checkpoint`, `handoff`, `adopt`) when >1 provider needs skill directory syncing
 - `wiki` siblings when a project needs >1 vault; custom provider YAML at provider #4
 - Lockfile on concurrent writes; CI cold-start gate on per-prompt hooks; `llmyard mcp` (lazy `import()`) when requested
 - Session/transcript search, compaction digest, and retro-map belong to `llmtop`

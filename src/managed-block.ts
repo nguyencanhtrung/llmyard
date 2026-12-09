@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { atomicWriteFile, resolveSymlinkTarget } from "./fs-utils.js";
 import { MANAGED_BLOCK, MANAGED_BLOCK_END, MANAGED_BLOCK_START } from "./types.js";
 
@@ -24,6 +24,9 @@ function findBlocks(text: string): Array<{ start: number; end: number }> {
 export function inspectManagedBlock(filePath: string): BlockState {
   const targetPath = resolveSymlinkTarget(filePath);
   if (!existsSync(targetPath)) return "missing";
+  if (statSync(targetPath).isDirectory()) {
+    throw new Error(`Entrypoint ${filePath} is a directory`);
+  }
   const text = readFileSync(targetPath, "utf8");
   let blocks: Array<{ start: number; end: number }>;
   try {
@@ -38,12 +41,36 @@ export function inspectManagedBlock(filePath: string): BlockState {
   return slice === MANAGED_BLOCK ? "ok" : "mismatch";
 }
 
+/** Report what upsertManagedBlock would do without touching the file. */
+export function previewManagedBlockUpsert(filePath: string): "create" | "update" | "unchanged" {
+  const targetPath = resolveSymlinkTarget(filePath);
+  if (!existsSync(targetPath)) return "create";
+  if (statSync(targetPath).isDirectory()) {
+    throw new Error(`Entrypoint ${filePath} is a directory`);
+  }
+  const text = readFileSync(targetPath, "utf8");
+  let blocks: Array<{ start: number; end: number }>;
+  try {
+    blocks = findBlocks(text);
+  } catch {
+    throw new Error(`Malformed managed block in ${filePath}: missing closing ${MANAGED_BLOCK_END}`);
+  }
+  if (blocks.length === 0) return "update";
+  if (blocks.length > 1) {
+    throw new Error(`Duplicate managed blocks found in ${filePath}`);
+  }
+  return text.slice(blocks[0]!.start, blocks[0]!.end) === MANAGED_BLOCK ? "unchanged" : "update";
+}
+
 /** Idempotently insert or replace the llmyard managed block in a file. */
 export function upsertManagedBlock(filePath: string): "created" | "updated" | "unchanged" {
   const targetPath = resolveSymlinkTarget(filePath);
   if (!existsSync(targetPath)) {
     atomicWriteFile(targetPath, `${MANAGED_BLOCK}\n`);
     return "created";
+  }
+  if (statSync(targetPath).isDirectory()) {
+    throw new Error(`Entrypoint ${filePath} is a directory`);
   }
 
   const text = readFileSync(targetPath, "utf8");
@@ -87,6 +114,9 @@ function planManagedBlockRemoval(filePath: string): BlockRemovalPlan | null {
   const isSymlink = lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
   const targetPath = resolveSymlinkTarget(filePath);
   if (!existsSync(targetPath)) return null;
+  if (statSync(targetPath).isDirectory()) {
+    throw new Error(`Entrypoint ${filePath} is a directory`);
+  }
   const text = readFileSync(targetPath, "utf8");
 
   let blocks: Array<{ start: number; end: number }>;

@@ -216,3 +216,39 @@ export interface ProjectMutationResult {
   config: ClusterConfig;
   resolved_email: string | null;
 }
+
+export interface YardMutationResult {
+  yard: string;
+  action: "updated" | "unchanged";
+  email: string | null;
+  providers: string[];
+  providers_changed: boolean;
+}
+
+export interface SyncProjectReport {
+  id: string;
+  path: string;
+  status: "synced" | "unchanged" | "error";
+  error?: string;
+  entrypoints: Record<string, "created" | "updated" | "unchanged" | "edited" | "deleted">;
+  git_email: "updated" | "unchanged" | "skipped";
+  resolved_email: string | null;
+}
+
+export interface SyncReport {
+  yard: string;
+  dry_run: boolean;
+  ok: boolean;
+  projects: SyncProjectReport[];
+}
+
+export interface ProjectMvResult {
+  yard: string;
+  old_id: string;
+  id: string;
+  old_path: string;
+  path: string;
+  action: "updated" | "unchanged";
+  state_moved: boolean;
+  state_dir: string;
+}
