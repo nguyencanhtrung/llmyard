@@ -57,8 +57,17 @@ const pad = (plain: string, width: number) => " ".repeat(Math.max(0, width - pla
 
 export function formatList(r: ListReport): string {
   const out = [`${heading("◆", "white", "Yard")}  ${path(r.yard)}`];
+  out.push(
+    ...tree([
+      ...(r.email ? [[`${dim("email".padEnd(9))}  ${r.email}`]] : []),
+      [`${dim("providers")}  ${r.providers.join(", ")}`],
+    ]),
+  );
   out.push(heading("▸", "yellow", "Rules", r.rules.length), ...tree(r.rules.map((x) => [rule(x)])));
-  out.push(heading("▸", "magenta", "Clusters", r.clusters.length), ...tree(r.clusters.map((x) => [cluster(x)])));
+  out.push(
+    heading("▸", "magenta", "Clusters", r.clusters.length),
+    ...tree(r.clusters.map((x) => [cluster(x), ...describeConfig(r.cluster_configs[x] ?? {}, "")])),
+  );
   out.push(heading("▸", "green", "Projects", r.projects.length));
   const plain = r.projects.map((p) => p.id + (p.cluster ? ` @${p.cluster}` : ""));
   const w = Math.max(0, ...plain.map((s) => s.length)) + 2;
@@ -66,10 +75,25 @@ export function formatList(r: ListReport): string {
     ...tree(
       r.projects.map((p, i) => [
         id(p.id) + (p.cluster ? ` ${dim("@")}${cluster(p.cluster)}` : "") + pad(plain[i] ?? "", w) + path(p.path),
+        ...projectOverrides(p, p.cluster ? r.cluster_configs[p.cluster] : undefined),
       ]),
     ),
   );
   return out.join("\n");
+}
+
+/**
+ * Properties set on the project itself. Rules add to base + cluster rules (`+`);
+ * email/wiki replace the cluster's value, flagged when they differ from it.
+ */
+function projectOverrides(p: ListReport["projects"][number], c: ClusterConfig | undefined): string[] {
+  const over = (v: string, cv: string | undefined) =>
+    p.cluster && cv !== undefined && cv !== v ? " " + dim(`(overrides ${p.cluster})`) : "";
+  const out = [];
+  if (p.rules?.length) out.push([`${dim("rules")}  ${dim("+")} ${p.rules.map(rule).join(dim(", "))}`]);
+  if (p.email) out.push([`${dim("email")}  ${p.email}${over(p.email, c?.email)}`]);
+  if (p.wiki) out.push([`${dim("wiki")}   ${path(p.wiki)}${over(p.wiki, c?.wiki)}`]);
+  return tree(out, "");
 }
 
 export function formatDoctor(r: DoctorReport): string {
@@ -140,12 +164,13 @@ export function formatPrune(r: PruneReport): string {
 
 const done = (s: string) => `${ok("✓")} ${s}`;
 
-function describeConfig(c: ClusterConfig): string[] {
+/** Cluster properties as tree lines; `indent` is the prefix before the tree glyphs. */
+function describeConfig(c: ClusterConfig, indent = "  "): string[] {
   const out = [];
   if (c.rules) out.push([`${dim("rules")}  ${c.rules.length ? c.rules.map(rule).join(dim(", ")) : dim("(none)")}`]);
   if (c.email) out.push([`${dim("email")}  ${c.email}`]);
   if (c.wiki) out.push([`${dim("wiki")}   ${path(c.wiki)}`]);
-  return tree(out);
+  return out.length ? tree(out, indent) : [indent + dim("└─ (no properties)")];
 }
 
 export function formatClusterSet(r: ClusterSetResult): string {

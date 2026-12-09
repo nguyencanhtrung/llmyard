@@ -134,7 +134,7 @@ llmyard prune my-app --older-than 7d --apply
 ---
 
 ### `llmyard list`
-List configured `clusters`, available `rules` in `<yard>/rules/`, and attached `projects`.
+List configured `clusters` with the properties set on each (`rules`, `email`, `wiki`), available `rules` in `<yard>/rules/`, and attached `projects`. Each project shows only the properties set on the project itself: `rules` marked `+` (they add to `base` and the cluster's rules), and `email`/`wiki` marked `(overrides <cluster>)` when they replace a different cluster value. Values a project inherits are shown under its cluster, not repeated; run `llmyard resolve <id>` for the effective result. With `--json`, `email` (yard-level, or `null`) and `providers` (effective list) are included, `clusters` stays a list of names, `cluster_configs` maps each name to its properties, and each project entry carries its own `rules`/`email`/`wiki` when set.
 
 ```bash
 llmyard list
@@ -142,14 +142,20 @@ llmyard list
 
 ```
 ◆ Yard  ~/.llmyard
+  ├─ email      me@example.com
+  └─ providers  claude, codex, antigravity
 ▸ Rules (3)
   ├─ base
   ├─ evidence
   └─ git-workflow
 ▸ Clusters (1)
   └─ studio
+     ├─ rules  git-workflow, evidence
+     └─ email  dev@example.com
 ▸ Projects (2)
   ├─ my-app @studio  ~/code/my-app
+  │  ├─ rules  + verification
+  │  └─ email  me@example.com (overrides studio)
   └─ tools           ~/code/tools
 ```
 
