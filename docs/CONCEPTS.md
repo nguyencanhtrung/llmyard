@@ -80,8 +80,8 @@ Use `--clear-wiki` on `llmyard attach` to fall back to the cluster's `wiki` (or 
 
 ```bash
 # 1. Define clusters with separate rules, wikis, and optional email
-llmyard cluster set studio --rule git-workflow --rule verification --wiki ~/wikis/studio
-llmyard cluster set robotics --rule evidence --wiki ~/wikis/robotics --email lab@example.com
+llmyard cluster set studio --create --rule git-workflow --rule verification --wiki ~/wikis/studio
+llmyard cluster set robotics --create --rule evidence --wiki ~/wikis/robotics --email lab@example.com
 
 # 2. Attach projects to clusters (and override wiki on one project)
 llmyard attach ~/code/app-a --cluster studio

@@ -32,7 +32,12 @@ import {
   revListLeftRight,
   setLocalGitEmail,
 } from "./git.js";
-import { inspectManagedBlock, removeManagedBlock, upsertManagedBlock } from "./managed-block.js";
+import {
+  inspectManagedBlock,
+  previewManagedBlockRemoval,
+  removeManagedBlock,
+  upsertManagedBlock,
+} from "./managed-block.js";
 import {
   DEFAULT_PROVIDERS,
   MANAGED_BLOCK_START,
@@ -65,6 +70,7 @@ import {
   resolveProjectConfig,
   resolveYardRelative,
   saveYard,
+  WRITE_BLOCKING_CODES,
 } from "./yard.js";
 
 const DEFAULT_YARD_YAML = `version: 1
@@ -92,6 +98,7 @@ export interface AttachOptions extends RuleMutationOptions {
 }
 
 export interface ClusterSetOptions extends RuleMutationOptions {
+  create?: boolean;
   email?: string;
   wiki?: string;
   clearWiki?: boolean;
@@ -131,6 +138,11 @@ function resolveRuleList(
     assertValidSlug(r, "rule name");
     if (addSet.has(r)) {
       throw new Error(`${cmdLabel} cannot both add and remove rule "${r}"`);
+    }
+    if (!(existing ?? []).includes(r)) {
+      throw new Error(
+        `Rule "${r}" is not in the current list (${existing && existing.length > 0 ? existing.join(", ") : "none"})`,
+      );
     }
     rmSet.add(r);
   }
@@ -201,8 +213,39 @@ function arraysEqual(a?: string[], b?: string[]): boolean {
   return a.every((v, i) => v === b[i]);
 }
 
+/** Edit distance between two short strings. */
+function levenshtein(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(
+        prev[j]! + 1,
+        cur[j - 1]! + 1,
+        prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    }
+    prev = cur;
+  }
+  return prev[b.length]!;
+}
+
+/** Closest candidate within edit distance 2, or null. */
+function closestName(name: string, candidates: string[]): string | null {
+  let best: string | null = null;
+  let bestDist = 3;
+  for (const c of candidates) {
+    const d = levenshtein(name, c);
+    if (d < bestDist) {
+      best = c;
+      bestDist = d;
+    }
+  }
+  return best;
+}
+
 function assertCleanYardForWrite(findings: DoctorFinding[], yardDir: string): void {
-  const errors = findings.filter((f) => f.severity === "error");
+  const errors = findings.filter((f) => f.severity === "error" || WRITE_BLOCKING_CODES.has(f.code));
   if (errors.length > 0) {
     throw new Error(
       `Cannot modify ${join(yardDir, "yard.yaml")} due to schema errors: ${errors[0]!.message}`,
@@ -423,6 +466,12 @@ export function cmdClusterSet(
 
   const existing =
     config.clusters && Object.hasOwn(config.clusters, name) ? config.clusters[name]! : null;
+  if (!existing && !opts.create) {
+    const near = closestName(name, Object.keys(config.clusters ?? {}));
+    throw new Error(
+      `Cluster "${name}" not found; ${near ? `did you mean "${near}"? ` : ""}Pass --create to create it.`,
+    );
+  }
   const mergedRules = resolveRuleList(existing?.rules, opts, yardDir, "cluster set");
   const mergedWiki = opts.clearWiki
     ? undefined
@@ -509,29 +558,46 @@ export function cmdClusterRm(yardDir: string, name: string): ClusterRmResult {
   };
 }
 
-/** Detach a repository by id or path while preserving state/<id>/. */
+export interface DetachResult {
+  id: string;
+  path: string;
+  dry_run: boolean;
+  /** Entrypoint filenames whose managed block was (or would be) removed. */
+  removed_blocks: string[];
+  /** Subset of removed_blocks whose file was (or would be) deleted because nothing else remained. */
+  deleted_files: string[];
+  state_preserved: string;
+}
+
+/** Detach a repository by registered id or exact project root path, preserving state/<id>/. */
 export function cmdDetach(
   yardDir: string,
   targetOrId: string,
-): { id: string; path: string; removed_blocks: string[]; state_preserved: string } {
+  opts: { dryRun?: boolean } = {},
+): DetachResult {
   const { doc, config, findings } = loadYard(yardDir);
   assertCleanYardForWrite(findings, yardDir);
 
   const projects = config.projects ?? [];
-  const maybeAbs = existsSync(targetOrId) ? canonicalPath(targetOrId) : null;
+  const dryRun = Boolean(opts.dryRun);
 
-  // 1) Exact id match, 2) exact canonical path match, 3) longest path-prefix match.
+  // 1) Exact id match, 2) canonical path equal to a registered project root.
   let match = projects.find((p) => p.id === targetOrId);
-  if (!match && maybeAbs) {
-    match = projects.find((p) => resolveYardRelative(yardDir, p.path) === maybeAbs);
-  }
-  if (!match && maybeAbs) {
-    let bestLen = -1;
-    for (const p of projects) {
-      const pAbs = resolveYardRelative(yardDir, p.path);
-      if (isPathInside(maybeAbs, pAbs) && pAbs.length > bestLen) {
-        match = p;
-        bestLen = pAbs.length;
+  if (!match) {
+    const abs = canonicalPath(targetOrId);
+    match = projects.find((p) => resolveYardRelative(yardDir, p.path) === abs);
+    if (!match) {
+      let inside: ParsedProject | null = null;
+      let bestLen = -1;
+      for (const p of projects) {
+        const pAbs = resolveYardRelative(yardDir, p.path);
+        if (isPathInside(abs, pAbs) && pAbs.length > bestLen) {
+          inside = p;
+          bestLen = pAbs.length;
+        }
+      }
+      if (inside) {
+        throw new Error(`Path is inside project "${inside.id}"; pass "${inside.id}" or its root path`);
       }
     }
   }
@@ -559,22 +625,29 @@ export function cmdDetach(
   }
 
   const removedBlocks: string[] = [];
+  const deletedFiles: string[] = [];
   for (const ep of insideTargets) {
-    if (removeManagedBlock(ep.path)) {
-      removedBlocks.push(ep.filename);
-    }
+    const kind = previewManagedBlockRemoval(ep.path);
+    if (kind === "none") continue;
+    if (!dryRun) removeManagedBlock(ep.path);
+    removedBlocks.push(ep.filename);
+    if (kind === "delete") deletedFiles.push(ep.filename);
   }
 
-  const projectsNode = doc.get("projects", true);
-  if (isSeq(projectsNode) && match.sourceIndex < projectsNode.items.length) {
-    projectsNode.delete(match.sourceIndex);
-    saveYard(yardDir, doc);
+  if (!dryRun) {
+    const projectsNode = doc.get("projects", true);
+    if (isSeq(projectsNode) && match.sourceIndex < projectsNode.items.length) {
+      projectsNode.delete(match.sourceIndex);
+      saveYard(yardDir, doc);
+    }
   }
 
   return {
     id: match.id,
     path: projectAbs,
+    dry_run: dryRun,
     removed_blocks: removedBlocks,
+    deleted_files: deletedFiles,
     state_preserved: join(yardDir, "state", match.id),
   };
 }
@@ -761,7 +834,7 @@ function findBranchHandoffs(
   return candidates;
 }
 
-/** Run read-only mechanical health checks on the Yard and attached projects. */
+/** Run mechanical health checks (no repo or yard.yaml changes) on the Yard and attached projects. */
 export function cmdDoctor(yardDir: string): DoctorReport {
   const resolvedYard = canonicalPath(yardDir);
   const { config, findings } = loadYard(resolvedYard);
@@ -1048,7 +1121,10 @@ export function cmdDoctor(yardDir: string): DoctorReport {
   }
 
   const recommendedHints: Array<[string, string]> = [
-    ["gitleaks", "Install gitleaks for mandatory secret-scan gates in starter rules/base.md"],
+    [
+      "gitleaks",
+      "Without it, resume redacts handoff/CONTEXT/OWNER (fail-closed) and the secret-scan gates in starter rules/base.md cannot run. Install gitleaks",
+    ],
     ["wt", "Install Worktrunk (wt) for fast Git worktrees"],
     ["llmtop", "Install llmtop (`npm i -g llmtop`) for session and transcript queries"],
   ];
@@ -1301,7 +1377,7 @@ function applyFailClosedRedaction(
   };
 }
 
-/** Gather read-only project, branch handoff, Git worktree, and llmtop session state. */
+/** Gather (without modifying the repo or yard.yaml) project, branch handoff, Git worktree, and llmtop session state. */
 export function cmdResume(yardDir: string, opts: ResumeOptions): ResumeReport {
   const cwd = canonicalPath(opts.path ?? process.cwd());
   let resolved: ResolveResult | null = null;
@@ -1462,6 +1538,9 @@ export function formatResumeMarkdown(report: ResumeReport, brief: boolean): stri
   if (report.resolved) {
     out.push(`- state_dir: ${report.resolved.state_dir} (writable: ${report.writable})`);
     out.push(`- rule_files: ${report.resolved.rule_files.join(", ")}`);
+    if (report.resolved.missing_rule_files.length > 0) {
+      out.push(`- warning: missing rule files: ${report.resolved.missing_rule_files.join(", ")}`);
+    }
     if (report.resolved.handoff) {
       out.push(`- handoff: ${report.resolved.handoff}${formatStaleNote(report.handoff)}`);
     } else if (report.git !== null) {
@@ -1578,9 +1657,16 @@ function parseOlderThanDays(raw?: string): number | null {
 /** List or delete orphaned branch handoff files in state/<id>/branches/. */
 export function cmdPrune(yardDir: string, opts: PruneOptions): PruneReport {
   const resolvedYard = canonicalPath(yardDir);
-  const { config } = loadYard(resolvedYard);
+  const { config, findings } = loadYard(resolvedYard);
   const olderThanDays = parseOlderThanDays(opts.olderThan);
   const apply = Boolean(opts.apply);
+  if (apply) {
+    // Unknown top-level keys/providers are read-time warnings; deleting files still refuses on them.
+    assertCleanYardForWrite(
+      findings.filter((f) => WRITE_BLOCKING_CODES.has(f.code)),
+      resolvedYard,
+    );
+  }
 
   let targetProjects = config.projects ?? [];
   if (opts.id || opts.path) {

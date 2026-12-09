@@ -122,7 +122,10 @@ export function formatDoctor(r: DoctorReport): string {
 
 export function formatResolve(r: ResolveResult): string {
   const field = (k: string) => dim(k.padEnd(8));
-  const rules = r.rule_files.length ? r.rule_files.map((f) => path(f)) : [dim("-")];
+  const missing = new Set(r.missing_rule_files);
+  const rules = r.rule_files.length
+    ? r.rule_files.map((f) => path(f) + (missing.has(f) ? " " + bad("(missing)") : ""))
+    : [dim("-")];
   return [
     `${id(r.id)}${r.branch ? ` ${dim("on")} ${branch(r.branch)}` : ""}`,
     ...tree([
@@ -189,8 +192,26 @@ export function formatAttach(r: ResolveResult & { entrypoints: Record<string, st
   ].join("\n");
 }
 
-export function formatDetach(r: { id: string; state_preserved: string }): string {
-  return [done(`Detached ${id(r.id)}`), ...tree([[`${dim("state kept")}  ${path(r.state_preserved)}`]])].join("\n");
+export function formatDetach(r: {
+  id: string;
+  dry_run?: boolean;
+  removed_blocks: string[];
+  deleted_files?: string[];
+  state_preserved: string;
+}): string {
+  const deleted = new Set(r.deleted_files ?? []);
+  const dry = Boolean(r.dry_run);
+  const files = r.removed_blocks.map(
+    (f) => `${dim(deleted.has(f) ? (dry ? "would delete" : "deleted") : dry ? "would edit" : "edited")}  ${f}`,
+  );
+  return [
+    done(`${dry ? "Would detach" : "Detached"} ${id(r.id)}${dry ? " " + dim("(dry-run, nothing changed)") : ""}`),
+    ...tree([
+      ...files.map((x) => [x]),
+      [`${dim("git email")}  left unchanged`],
+      [`${dim("state kept")}  ${path(r.state_preserved)}`],
+    ]),
+  ].join("\n");
 }
 
 export function formatInit(r: { yard: string; created: string[] }): string {

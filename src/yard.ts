@@ -18,6 +18,9 @@ import {
   type YardConfig,
 } from "./types.js";
 
+/** Warning-level findings that still block writes to yard.yaml. */
+export const WRITE_BLOCKING_CODES = new Set(["unknown_key", "unknown_provider"]);
+
 export interface LoadedYard {
   doc: Document;
   config: YardConfig;
@@ -35,12 +38,13 @@ function checkUnknownKeys(
   allowed: Set<string>,
   context: string,
   findings: DoctorFinding[],
+  severity: DoctorFinding["severity"] = "error",
 ): void {
   for (const key of Object.keys(obj)) {
     if (!allowed.has(key)) {
       findings.push({
         code: "unknown_key",
-        severity: "error",
+        severity,
         message: `Unknown key "${key}" in ${context}`,
         target: context,
       });
@@ -133,7 +137,8 @@ export function loadYard(yardDir: string): LoadedYard {
   }
 
   const root = raw as Record<string, unknown>;
-  checkUnknownKeys(root, YARD_KEYS, "yard.yaml", findings);
+  // Top-level unknown keys/providers are warnings: reads proceed, writes refuse (see WRITE_BLOCKING_CODES).
+  checkUnknownKeys(root, YARD_KEYS, "yard.yaml", findings, "warning");
 
   if (root["version"] !== 1) {
     findings.push({
@@ -150,7 +155,7 @@ export function loadYard(yardDir: string): LoadedYard {
       if (!Object.hasOwn(PROVIDER_ENTRYPOINTS, p)) {
         findings.push({
           code: "unknown_provider",
-          severity: "error",
+          severity: "warning",
           message: `Unknown provider "${p}" (supported: ${DEFAULT_PROVIDERS.join(", ")})`,
           target: "yard.yaml",
         });
@@ -354,6 +359,7 @@ export function resolveProjectConfig(
   const handoff = sameRepo
     ? join(stateDir, "branches", `${branchKeyFor(effectiveGit.branch, effectiveGit.toplevel)}.md`)
     : null;
+  const missingRuleFiles = ruleFiles.filter((f) => !existsSync(f));
   const ownerCandidate = join(yardDir, "OWNER.md");
   const ownerFile = existsSync(ownerCandidate) ? ownerCandidate : null;
 
@@ -363,6 +369,7 @@ export function resolveProjectConfig(
     cwd: resolvedCwd,
     cluster: project.cluster ?? null,
     rule_files: ruleFiles,
+    missing_rule_files: missingRuleFiles,
     state_dir: stateDir,
     wiki,
     email,

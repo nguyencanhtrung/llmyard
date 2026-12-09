@@ -104,7 +104,7 @@ If a session dies mid-turn (rate-limit/quota exhaustion, `SIGKILL`, closed termi
    - `OWNER.md`, `CONTEXT.md`, and `branches/<branch-key>.md` (with `staleness` showing `+ahead/-behind` vs current `HEAD` and whether `state_dir` is writable).
    - Git worktree state (`status`, `diff --stat`, recent commits, in-progress rebase/merge/cherry-pick/bisect markers, and `.git/index.lock` reported without deleting it).
    - Latest session `last_user` and text-only `last_assistant` from `llmtop sessions --cwd <toplevel> --limit 1 --tail --json` (when `llmtop` is installed).
-   - Fail-closed secret redaction via `gitleaks stdin --redact` (if `gitleaks` is missing or errors, free-text sections are omitted rather than leaked).
+   - Fail-closed secret redaction via `gitleaks stdin --redact` (if `gitleaks` is missing or errors, handoff, `CONTEXT.md` and `OWNER.md` text is replaced with a `[REDACTED: gitleaks unavailable]` or `[REDACTED: gitleaks scan error]` placeholder rather than leaked).
 
 ---
 

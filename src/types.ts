@@ -50,6 +50,7 @@ export interface ResolveResult {
   cwd: string;
   cluster: string | null;
   rule_files: string[];
+  missing_rule_files: string[];
   state_dir: string;
   wiki: string | null;
   email: string | null;
