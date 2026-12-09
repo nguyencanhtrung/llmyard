@@ -126,7 +126,7 @@ If a session dies mid-turn (rate-limit/quota exhaustion, `SIGKILL`, closed termi
    ```bash
    llmyard doctor
    ```
-   `doctor` checks schema keys, `rule_files`, symlink safety, committed managed blocks on `HEAD`, `state_dir` writability, orphaned handoffs, line budgets (`OWNER.md > 60`, `CONTEXT.md > 150`, `branches/*.md > 120`), and host tools (`git`, `gitleaks`, `wt`, `llmtop`).
+   `doctor` checks schema keys, `rule_files`, symlink safety, committed managed blocks on `HEAD`, `state_dir` writability, orphaned handoffs, line budgets (`OWNER.md > 60`, `CONTEXT.md > 150`, `branches/*.md > 120`), and host tools (`git`, `gitleaks`, `wt`, `llmtop`), and provider hook/writable-root setup (`~/.claude`, `~/.gemini`, `~/.codex`). Findings include a `fix:` hint when a concrete remedy exists.
 
 ---
 

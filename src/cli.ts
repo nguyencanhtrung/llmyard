@@ -603,7 +603,7 @@ function main(): void {
       return;
     }
     case "doctor": {
-      const report = cmdDoctor(yardDir);
+      const report = cmdDoctor(yardDir, { rawYard: values.yard as string | undefined });
       emit(report, formatDoctor);
       if (!report.ok) {
         process.exitCode = 1;
