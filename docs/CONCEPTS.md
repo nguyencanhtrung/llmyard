@@ -50,6 +50,14 @@ rule_files = dedupe([base.md] + cluster.rules + project.rules)
 
 **Keep `rules:` lean:** only attach rules needed on *every* task. On-demand rules (for example, `review.md` used only during code review) should remain in `<yard>/rules/` and be loaded explicitly when needed instead of being added to `rules:`.
 
+### The `## Must` section
+
+Each rule file can define a `## Must` section (`^##\s+Must\s*$`, case-insensitive) directly after its H1 title, ending at the next heading or EOF:
+
+- Author 1–3 `- ` bullets per file, each `<= 160` characters, in normative wording; use the body below for elaboration.
+- Any `<project-id>` placeholder in a Must line is replaced with the resolved project id by `llmyard resume`.
+- `llmyard resume` (both normal and `--brief`) always prints the `## Must` digest before `## Branch Handoff` and never drops it under output line caps. The digest shows at most 3 lines per file and 12 in total (see [CLI Reference](COMMANDS.md)), so keep `## Must` to what must be obeyed on every task.
+
 ### Managing rules via CLI
 
 On `llmyard cluster create/set <name>`, `llmyard attach <path>`, and `llmyard project set <id|path>`, use `--rule <name>` or `--rules <a,b,...>` to add rules (merged and deduped). Use `llmyard cluster rm <name>` or `llmyard project rm <id|path>` with `--rule <name>` / `--rules <a,b,...>` to remove specific rules, or bare `--rules` to clear all rules — see [CLI Reference](COMMANDS.md).
@@ -100,7 +108,7 @@ llmyard resolve --path ~/code/app-b
   - `<yard>/OWNER.md` *(Yard-wide, `<=60` lines)* — cross-project preferences.
   - `<yard>/state/<project-id>/CONTEXT.md` *(project-wide, `<=150` lines)* — durable repository facts.
   - `<yard>/state/<project-id>/branches/<branch-key>.md` *(per-branch, `<=120` lines)* — active branch handoff, isolated per branch/worktree.
-- **Managed Block (`<!-- llmyard:start/end -->`):** `llmyard attach` inserts a small, path-free pointer block into the repo's `CLAUDE.md` and `AGENTS.md`. Because it uses `llmyard resume --path .` without hardcoded machine paths, committing it to the default branch makes every future branch and Git worktree work automatically across Claude Code, Codex, and Antigravity.
+- **Managed Block (`<!-- llmyard:start/end -->`):** `llmyard attach` inserts a small, path-free pointer block into the repo's `CLAUDE.md` and `AGENTS.md` directing agents to run `llmyard resume --path .` (at session start, after compaction, and after creating/switching a branch or worktree), obey its `## Must` lines, and read full `rule_files` before tasks they govern. Because it uses no hardcoded machine paths, committing it to the default branch makes every future branch and Git worktree work automatically across Claude Code, Codex, and Antigravity.
 
 ---
 

@@ -81,10 +81,11 @@ Commit the updated `CLAUDE.md` and `AGENTS.md` managed blocks (`<!-- llmyard:sta
 ### Starting or resuming a session
 - **Claude Code & Antigravity:** With `SessionStart` hooks enabled (see [Hooks & Sandbox Setup](#2-hooks--sandbox-setup)), `llmyard resume --path ... --brief` is injected automatically at session start, resume, and after context compaction.
 - **Codex (or manual refresh):** Run `llmyard resume --path .` (or ask the agent to run it before work).
+- **Managed block & `## Must`:** The repo's `<!-- llmyard:start/end -->` block instructs agents to run `llmyard resume --path .` at session start, after context compaction, and after creating or switching a branch or worktree, obey its `## Must` lines, and read full `rule_files` before tasks they govern. In linked worktrees, `resume` also prints a `gate:` reminder if the branch handoff lacks an `issue:` line or `## AC` section.
 
 ### Updating shared state
 - **`state/<id>/branches/<branch-key>.md`** *(per-branch handoff)*:
-  Update in place after agreeing on a plan, after each commit, immediately after any user correction, and before risky or long steps. Keep fixed sections (`task`, `plan`, `done`, `next`, `tried/failed`, `open`) and end with:
+  Update in place after agreeing on a plan, after each commit, immediately after any user correction, and before risky or long steps. Optionally start with an `issue:` line and a `## AC` checklist (checked only with observed evidence), keep fixed sections (`task`, `plan`, `done`, `next`, `tried/failed`, `open`), and end with:
   ```text
   head: <short-sha>
   at: <iso-timestamp>
@@ -126,7 +127,7 @@ If a session dies mid-turn (rate-limit/quota exhaustion, `SIGKILL`, closed termi
    ```bash
    llmyard doctor
    ```
-   `doctor` checks schema keys, `rule_files`, symlink safety, committed managed blocks on `HEAD`, `state_dir` writability, orphaned handoffs, line budgets (`OWNER.md > 60`, `CONTEXT.md > 150`, `branches/*.md > 120`), and host tools (`git`, `gitleaks`, `wt`, `llmtop`), and provider hook/writable-root setup (`~/.claude`, `~/.gemini`, `~/.codex`). Findings include a `fix:` hint when a concrete remedy exists.
+   `doctor` checks schema keys, `rule_files` (including `## Must` sections via `rule_missing_must`), symlink safety, committed managed blocks on `HEAD`, `state_dir` writability, orphaned handoffs, line budgets (`OWNER.md > 60`, `CONTEXT.md > 150`, `branches/*.md > 120`), and host tools (`git`, `gitleaks`, `wt`, `llmtop`), and provider hook/writable-root setup (`~/.claude`, `~/.gemini`, `~/.codex`). Findings include a `fix:` hint when a concrete remedy exists.
 
 ---
 

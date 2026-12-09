@@ -1,8 +1,12 @@
 # Git & Delivery Workflow
 
+## Must
+- Before creating a branch or worktree for multi-file changes, link an issue or record `issue:` and `## AC` in the branch handoff.
+- Worktrees only at `~/worktrees/<project-id>/<branch-with-slashes-as-dashes>`; `wt` default path fails (set `worktree-path` or use `git worktree add`).
+- The PR/MR links the issue with AC evidence; merge only when every AC is checked.
+
 ## Issue-First & Acceptance Criteria
-- For changes beyond one file or one obvious fix, reference an existing issue (create one only with user authorization) before creating a worktree; if no tracker is used, record the change and verifiable acceptance criteria (AC) in `state_dir/CONTEXT.md` in concise, unambiguous prose (`asd-ste100` style when available).
-- Check off each AC only with observed evidence; do not merge until every AC is checked.
+- For changes beyond one file or one obvious fix, reference an existing issue (create one only with user authorization) before creating a branch or worktree; record `issue:` and/or verifiable `## AC` (`asd-ste100` style when available) in the branch handoff, not in `state_dir/CONTEXT.md`. Promote durable facts to `CONTEXT.md` on merge.
 
 ## Worktree Placement
 - Place linked Git worktrees at `~/worktrees/<project-id>/<worktree-name>` (`/` in branch names replaced with `-`), unless a cluster or project rule overrides it.

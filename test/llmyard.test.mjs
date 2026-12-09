@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -20,6 +21,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { branchKeyFor } from "../dist/git.js";
+import { parseMust } from "../dist/commands.js";
 
 const CLI = resolve("dist/cli.js");
 
@@ -2889,4 +2891,136 @@ test("command help lists exactly the flags each command accepts", async () => {
     assert.deepEqual([...listed].sort(), [...want].sort(), key);
   }
   for (const key of Object.keys(COMMAND_HELP)) assert.ok(key in allowed || ["yard", "cluster", "project"].includes(key), key);
+});
+
+test("resume prints Must digest and gate; doctor warns rule_missing_must; managed block text", () => {
+  const root = makeTempRoot("llmyard-must-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    const wtDir = join(root, "wt");
+    initGitRepo(repoDir);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    const env = { LLMYARD_HOME: yardDir };
+    // Fixture rules (independent of shipped templates).
+    const long = "x".repeat(200);
+    writeFileSync(
+      join(yardDir, "rules", "base.md"),
+      `# Base\n## must\n- one for <project-id>\n- ${long}\n- three\n- four dropped\nignored text\n## Body\n- not must\n`,
+    );
+    writeFileSync(join(yardDir, "rules", "alpha.md"), "# A\n## Must\n- a1\n- a2\n- a3\n");
+    writeFileSync(join(yardDir, "rules", "plain.md"), "# Plain\nno section\n");
+
+    assert.equal(runCli(["attach", repoDir, "--rule", "alpha", "--rule", "plain"], env).status, 0);
+    const main = runCli(["resume", "--path", repoDir, "--brief"], env);
+    assert.equal(main.status, 0);
+    const lines = main.stdout.split("\n");
+    const mustAt = lines.indexOf("## Must");
+    assert.ok(mustAt > 0);
+    assert.ok(mustAt < (lines.indexOf("## Branch Handoff") === -1 ? Infinity : lines.indexOf("## Branch Handoff")));
+    assert.ok(lines.includes("- base: one for app"));
+    assert.ok(lines.includes(`- base: ${"x".repeat(159)}…`));
+    assert.ok(lines.includes("- base: three"));
+    assert.ok(!main.stdout.includes("four dropped") && !main.stdout.includes("not must"));
+    assert.ok(lines.includes("- plain: no ## Must section; read the file in full"));
+    // base has 4 Must lines (cut to 3) although the total (6) is <= 12: the marker still prints.
+    assert.ok(lines.includes("- (more Must lines omitted; read rule_files)"));
+    assert.ok(!main.stdout.includes("- gate:"));
+    const mainJson = runCli(["resume", "--path", repoDir, "--json"], env).json;
+    assert.equal(mainJson.gate, null);
+    assert.deepEqual(
+      mainJson.must.map((m) => [m.file, m.has_must, m.lines.length, m.truncated]),
+      [["base", true, 3, true], ["alpha", true, 3, false], ["plain", false, 0, false]],
+    );
+
+    // Cap at 12 total bullets (no-section notes count) with omission marker.
+    for (const n of ["b1", "b2", "b3"]) writeFileSync(join(yardDir, "rules", `${n}.md`), `## Must\n- ${n}a\n- ${n}b\n- ${n}c\n`);
+    assert.equal(runCli(["project", "set", "app", "--rules", "alpha,b1,b2,b3"], env).status, 0);
+    const capped = runCli(["resume", "--path", repoDir, "--brief"], env).stdout.split("\n");
+    assert.equal(capped.filter((l) => /^- (base|alpha|plain|b\d): /.test(l)).length, 12);
+    assert.ok(capped.includes("- (more Must lines omitted; read rule_files)"));
+
+    // Gate in a linked worktree.
+    execFileSync("git", ["worktree", "add", "-b", "feat/x", wtDir, "main"], { cwd: repoDir, stdio: "ignore" });
+    const gateText =
+      "handoff has no `issue:` line or `## AC` section (required before multi-file changes; see git-workflow)";
+    assert.ok(runCli(["resume", "--path", wtDir, "--brief"], env).stdout.includes(`- gate: ${gateText}`));
+    assert.equal(runCli(["resume", "--path", wtDir, "--json"], env).json.gate, gateText);
+    const handoff = runCli(["resume", "--path", wtDir, "--json"], env).json.handoff.path;
+    mkdirSync(dirname(handoff), { recursive: true });
+    writeFileSync(handoff, "# H\nIssue: #1\n");
+    assert.equal(runCli(["resume", "--path", wtDir, "--json"], env).json.gate, null);
+    writeFileSync(handoff, "# H\n## ac\n- [ ] x\n");
+    assert.equal(runCli(["resume", "--path", wtDir, "--json"], env).json.gate, null);
+    writeFileSync(handoff, "# H\nnothing\n");
+    assert.equal(runCli(["resume", "--path", wtDir, "--json"], env).json.gate, gateText);
+
+    // Doctor: warning for files without Must, once each; exit status unchanged.
+    assert.equal(runCli(["project", "set", "app", "--rules", "plain"], env).status, 0);
+    const doc = runCli(["doctor"], env);
+    const hits = doc.json.findings.filter((f) => f.code === "rule_missing_must");
+    assert.ok(hits.length >= 1);
+    const plain = hits.filter((f) => f.target === join(yardDir, "rules", "plain.md"));
+    assert.equal(plain.length, 1);
+    assert.equal(plain[0].severity, "warning");
+    assert.equal(plain[0].fix, `add a "## Must" section (1-3 "- " lines) to ${plain[0].target}`);
+    assert.ok(!hits.some((f) => f.target.endsWith("alpha.md")));
+
+    // Managed block text and doctor consistency in this repo's own entrypoints.
+    const block = readFileSync(join(repoDir, "CLAUDE.md"), "utf8");
+    assert.ok(block.includes("Obey its `## Must` lines, read the full `rule_files`"));
+    assert.ok(block.includes("after context compaction"));
+    assert.ok(!doc.json.findings.some((f) => f.code === "managed_block_mismatch"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("shipped rule templates have a valid ## Must section within the digest budget", () => {
+  const dir = resolve("templates/rules");
+  let total = 0;
+  const names = readdirSync(dir).filter((f) => f.endsWith(".md"));
+  assert.ok(names.length >= 5);
+  for (const name of names) {
+    const must = parseMust(readFileSync(join(dir, name), "utf8"));
+    assert.ok(must, `${name}: missing ## Must`);
+    assert.ok(must.length >= 1 && must.length <= 3, `${name}: ${must.length} Must lines`);
+    for (const l of must) assert.ok(l.length <= 160, `${name}: ${l.length} chars: ${l}`);
+    total += must.length;
+  }
+  assert.ok(total <= 12, `all templates together carry ${total} Must lines (cap 12)`);
+});
+
+test("resume Must block counts no-section notes toward the cap and is omitted when empty", () => {
+  const root = makeTempRoot("llmyard-must2-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    const bare = join(root, "bare");
+    initGitRepo(repoDir);
+    initGitRepo(bare);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    const env = { LLMYARD_HOME: yardDir };
+    writeFileSync(join(yardDir, "rules", "base.md"), "# Base\n## Must\n- b1\n- b2\n- b3\n");
+    const plain = Array.from({ length: 10 }, (_, i) => `p${i}`);
+    for (const n of plain) writeFileSync(join(yardDir, "rules", `${n}.md`), "# Plain\n");
+    assert.equal(runCli(["attach", repoDir, "--rules", plain.join(",")], env).status, 0);
+    const out = runCli(["resume", "--path", repoDir], env).stdout.split("\n");
+    // 3 Must lines + 10 no-section notes = 13 > 12: the notes count toward the cap.
+    assert.equal(out.filter((l) => /^- (base|p\d): /.test(l)).length, 12);
+    assert.ok(out.includes("- (more Must lines omitted; read rule_files)"));
+    // A 6-line file with total <= 12: cut to 3, marker printed, truncated: true.
+    writeFileSync(join(yardDir, "rules", "base.md"), "# Base\n## Must\n- 1\n- 2\n- 3\n- 4\n- 5\n- 6\n");
+    assert.equal(runCli(["project", "set", "app", "--rules", "p0"], env).status, 0);
+    const six = runCli(["resume", "--path", repoDir, "--json"], env).json;
+    assert.deepEqual(six.must[0], { file: "base", lines: ["1", "2", "3"], has_must: true, truncated: true });
+    const sixMd = runCli(["resume", "--path", repoDir], env).stdout.split("\n");
+    assert.equal(sixMd.filter((l) => l.startsWith("- base: ")).length, 3);
+    assert.equal(sixMd.filter((l) => l === "- (more Must lines omitted; read rule_files)").length, 1);
+    // Unresolved path: no empty ## Must header.
+    const unresolved = runCli(["resume", "--path", bare], env).stdout;
+    assert.ok(!unresolved.includes("## Must"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
