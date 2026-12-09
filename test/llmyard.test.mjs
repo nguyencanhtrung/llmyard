@@ -26,7 +26,12 @@ function makeTempRoot(prefix) {
   return realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 }
 
+// Text is the default output; tests assert on JSON, so request it (resume keeps its own flags).
 function runCli(args, env = {}, cwd = undefined) {
+  return runCliRaw(args[0] === "resume" || args.includes("--json") ? args : [...args, "--json"], env, cwd);
+}
+
+function runCliRaw(args, env = {}, cwd = undefined) {
   let stdout = "";
   try {
     stdout = execFileSync(process.execPath, [CLI, ...args], {
@@ -1861,6 +1866,63 @@ test("cluster set and attach support --add-rule and --rm-rule and reject conflic
     });
     assert.equal(pClearRm.status, 1);
     assert.match(pClearRm.json.error, /cannot combine --clear-rules with --add-rule or --rm-rule/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("commands print human-readable tree text by default, color only on demand, JSON with --json", () => {
+  const root = makeTempRoot("llmyard-text-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    initGitRepo(repoDir);
+    // Non-TTY stdout is uncolored; FORCE_COLOR=0 pins that even if the runner exports FORCE_COLOR.
+    const env = { LLMYARD_HOME: yardDir, HOME: root, FORCE_COLOR: "0" };
+    const ESC = "\x1b";
+
+    assert.match(runCliRaw(["init", yardDir], env).stdout, /^✓ Yard initialized at ~\/yard \(created \d+ entries\)/);
+    assert.match(runCliRaw(["init", yardDir], env).stdout, /already initialized/);
+    assert.match(
+      runCliRaw(["cluster", "set", "web", "--rule", "base"], env).stdout,
+      /^✓ Cluster web created\n {2}└─ rules {2}base/,
+    );
+
+    const attach = runCliRaw(["attach", repoDir, "--cluster", "web"], env).stdout;
+    assert.match(attach, /^✓ Attached app → ~\/app @web\n {2}└─ entrypoints {2}.*CLAUDE\.md \(\w+\)/);
+
+    const list = runCliRaw(["list"], env);
+    assert.equal(list.json, null);
+    assert.ok(!list.stdout.includes(ESC), "no ANSI when stdout is not a TTY");
+    assert.match(list.stdout, /^◆ Yard {2}~\/yard\n▸ Rules \(\d+\)\n {2}├─ base/);
+    assert.match(list.stdout, /▸ Clusters \(1\)\n {2}└─ web\n▸ Projects \(1\)\n {2}└─ app @web {2}~\/app$/m);
+
+    const resolveOut = runCliRaw(["resolve", "--path", repoDir], env).stdout;
+    assert.match(resolveOut, /^app on main\n {2}├─ path {5}~\/app/);
+    assert.match(resolveOut, /├─ rules {4}~\/yard\/rules\/base\.md/);
+    assert.match(resolveOut, /└─ owner {4}/);
+
+    assert.match(runCliRaw(["doctor"], env).stdout, /▸ Tools {2}git ✓/);
+    assert.match(runCliRaw(["prune"], env).stdout, /^▸ Prune {2}\d+ handoffs? scanned, nothing to prune/);
+
+    // FORCE_COLOR: category colors, cyan-italic clickable paths.
+    const colored = runCliRaw(["list"], { ...env, FORCE_COLOR: "1" }).stdout;
+    assert.ok(colored.includes(`${ESC}[33m`), "rules are yellow");
+    assert.ok(colored.includes(`${ESC}[35mweb`), "clusters are magenta");
+    assert.ok(colored.includes(`${ESC}]8;;file://${repoDir}`), "paths are OSC 8 links");
+    assert.ok(runCliRaw(["list", "--json"], { ...env, FORCE_COLOR: "1" }).json, "--json never colored");
+
+    // --json keeps the machine-readable contract.
+    assert.deepEqual(runCliRaw(["list", "--json"], env).json.projects.map((p) => p.id), ["app"]);
+    assert.equal(runCliRaw(["cluster", "rm", "nope", "--json"], env).status, 1);
+
+    // Errors: plain text on stderr by default, JSON with --json.
+    const err = runCliRaw(["cluster", "set"], env);
+    assert.equal(err.status, 1);
+    assert.equal(err.stderr.trim(), "error: cluster set requires <name>");
+    assert.match(runCliRaw(["cluster", "set", "--json"], env).json.error, /requires <name>/);
+
+    assert.match(runCliRaw(["detach", "app"], env).stdout, /^✓ Detached app\n {2}└─ state kept {2}~\/yard\/state\/app/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

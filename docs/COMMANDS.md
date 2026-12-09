@@ -1,11 +1,11 @@
 # `llmyard` CLI Reference
 
-All commands output JSON by default (except `llmyard resume`, which defaults to compact Markdown unless `--json` is passed).
+All commands print human-readable text by default: a tree layout with one color per category (projects green, clusters magenta, rules yellow) and paths in cyan italic, clickable in terminals that support OSC 8 links. Paths under `$HOME` show as `~`; `llmyard resume` prints compact Markdown. Color is used only when stdout is a TTY; `NO_COLOR` disables it and `FORCE_COLOR` forces it. Pass `--json` to any command for the structured JSON output scripts and agents should parse.
 
 ## Exit Codes
 
 - `0`: Command succeeded (or `llmyard resume`, which always exits `0` and prints any error in its output).
-- `1`: Command error (emits `{"error": "..."}` to `stderr`), or `llmyard doctor` reported at least one `error` finding.
+- `1`: Command error (emits `error: ...` to `stderr`, or `{"error": "..."}` with `--json`), or `llmyard doctor` reported at least one `error` finding.
 
 ---
 
@@ -15,6 +15,7 @@ All commands output JSON by default (except `llmyard resume`, which defaults to 
 | :--- | :--- |
 | `--yard <dir>` | Override Yard directory for this invocation |
 | `LLMYARD_HOME` | Yard directory (default `~/.llmyard`, may be a symlink) |
+| `--json` | Print structured JSON instead of text (all commands) |
 | `-h`, `--help` | Show CLI usage summary |
 | `-v`, `--version` | Print installed `llmyard` version |
 
@@ -139,6 +140,19 @@ List configured `clusters`, available `rules` in `<yard>/rules/`, and attached `
 llmyard list
 ```
 
+```
+◆ Yard  ~/.llmyard
+▸ Rules (3)
+  ├─ base
+  ├─ evidence
+  └─ git-workflow
+▸ Clusters (1)
+  └─ studio
+▸ Projects (2)
+  ├─ my-app @studio  ~/code/my-app
+  └─ tools           ~/code/tools
+```
+
 ---
 
 ### `llmyard doctor`
@@ -146,4 +160,10 @@ Run mechanical health checks across `yard.yaml`, rule files, symlinks, committed
 
 ```bash
 llmyard doctor
+```
+
+```
+✓ Yard OK  ~/.llmyard
+▸ Tools  git ✓  gitleaks ✓  wt ✓  llmtop ✓
+▸ Findings (0)  none
 ```

@@ -14,6 +14,18 @@ import {
   formatResumeMarkdown,
 } from "./commands.js";
 import { resolveYardHome } from "./fs-utils.js";
+import {
+  formatAttach,
+  formatClusterRm,
+  formatClusterSet,
+  formatDetach,
+  formatDoctor,
+  formatError,
+  formatInit,
+  formatList,
+  formatPrune,
+  formatResolve,
+} from "./format.js";
 
 const VERSION = "0.1.4";
 
@@ -31,7 +43,10 @@ Usage:
   llmyard list
   llmyard doctor
 
+Output is human-readable text; add --json to any command for JSON.
+
 Common options:
+  --json                   Output JSON (machine-readable)
   --yard <dir>             Override Yard directory (env: LLMYARD_HOME)
   --rule <name>            Replace rule list (repeatable)
   --add-rule <name>        Add rule(s) (repeatable; combinable with --rm-rule)
@@ -136,11 +151,18 @@ const CLUSTER_SET_ALLOWED = new Set([
   "clear-rules",
   "clear-email",
   "clear-wiki",
+  "json",
   "help",
   "version",
 ]);
 
-const CLUSTER_RM_ALLOWED = new Set(["yard", "help", "version"]);
+const CLUSTER_RM_ALLOWED = new Set(["yard", "json", "help", "version"]);
+
+const wantsJson = (): boolean => process.argv.slice(2).includes("--json");
+
+function emit<T>(result: T, format: (r: T) => string): void {
+  console.log(wantsJson() ? JSON.stringify(result, null, 2) : format(result));
+}
 
 function main(): void {
   const { values, positionals } = parseArgs({
@@ -164,7 +186,7 @@ function main(): void {
 
   if (cmd === "init") {
     const targetYard = resolveYardHome(positionals[1] ?? values.yard);
-    console.log(JSON.stringify(cmdInit(targetYard), null, 2));
+    emit(cmdInit(targetYard), formatInit);
     return;
   }
 
@@ -192,7 +214,7 @@ function main(): void {
         clearEmail: values["clear-email"],
         clearWiki: values["clear-wiki"],
       });
-      console.log(JSON.stringify(result, null, 2));
+      emit(result, formatAttach);
       return;
     }
     case "cluster": {
@@ -214,13 +236,13 @@ function main(): void {
           clearEmail: values["clear-email"],
           clearWiki: values["clear-wiki"],
         });
-        console.log(JSON.stringify(result, null, 2));
+        emit(result, formatClusterSet);
         return;
       }
       if (sub === "rm") {
         if (!name) throw new Error("cluster rm requires <name>");
         assertAllowedFlags(values, CLUSTER_RM_ALLOWED, "cluster rm");
-        console.log(JSON.stringify(cmdClusterRm(yardDir, name), null, 2));
+        emit(cmdClusterRm(yardDir, name), formatClusterRm);
         return;
       }
       throw new Error(`Unknown cluster subcommand: ${sub ?? "(missing)"}. Expected "set" or "rm".`);
@@ -228,7 +250,7 @@ function main(): void {
     case "detach": {
       const target = positionals[1];
       if (!target) throw new Error("detach requires <path|id>");
-      console.log(JSON.stringify(cmdDetach(yardDir, target), null, 2));
+      emit(cmdDetach(yardDir, target), formatDetach);
       return;
     }
     case "resolve": {
@@ -236,8 +258,7 @@ function main(): void {
       if (id && values.path) {
         throw new Error("resolve accepts either <id> or --path <dir>, not both");
       }
-      const result = cmdResolve(yardDir, { id, path: values.path });
-      console.log(JSON.stringify(result, null, 2));
+      emit(cmdResolve(yardDir, { id, path: values.path }), formatResolve);
       return;
     }
     case "resume": {
@@ -264,16 +285,16 @@ function main(): void {
         olderThan: values["older-than"],
         apply: values.apply,
       });
-      console.log(JSON.stringify(report, null, 2));
+      emit(report, formatPrune);
       return;
     }
     case "list": {
-      console.log(JSON.stringify(cmdList(yardDir), null, 2));
+      emit(cmdList(yardDir), formatList);
       return;
     }
     case "doctor": {
       const report = cmdDoctor(yardDir);
-      console.log(JSON.stringify(report, null, 2));
+      emit(report, formatDoctor);
       if (!report.ok) {
         process.exitCode = 1;
       }
@@ -292,6 +313,6 @@ try {
     console.log(JSON.stringify({ error: message }));
     process.exit(0);
   }
-  console.error(JSON.stringify({ error: message }));
+  console.error(wantsJson() ? JSON.stringify({ error: message }) : formatError(message));
   process.exit(1);
 }

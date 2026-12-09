@@ -61,6 +61,7 @@ llmyard cluster set studio --rule git-workflow --rule evidence --email dev@examp
 llmyard attach ../my-app --cluster studio --rule verification
 llmyard resume --path . [--brief] [--diff] [--json]
 llmyard doctor
+llmyard list --json          # any command: --json for machine-readable output
 ```
 
 ## Companion Tools
