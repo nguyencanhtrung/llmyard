@@ -2706,6 +2706,84 @@ test("doctor fix hints on findings", () => {
   }
 });
 
+test("per-command help", () => {
+  const root = makeTempRoot("llmyard-help-");
+  try {
+    const env = { LLMYARD_HOME: join(root, "yard") };
+    const global = runCliRaw(["--help"], env).stdout;
+    assert.match(global, /Run "llmyard <command> --help"/);
+    assert.equal(runCliRaw(["help"], env).stdout, global);
+
+    const keys = [
+      "init", "yard", "yard set", "yard rm", "cluster", "cluster create", "cluster set",
+      "cluster rm", "cluster delete", "attach", "project", "project set", "project rm",
+      "project mv", "sync", "detach", "resolve", "resume", "prune", "list", "doctor",
+    ];
+    for (const key of keys) {
+      const viaFlag = runCliRaw([...key.split(" "), "--help"], env);
+      assert.equal(viaFlag.status, 0, key);
+      assert.match(viaFlag.stdout, /Usage: llmyard/, key);
+      assert.doesNotMatch(viaFlag.stdout, /Common options \(all commands\)/, key);
+      assert.equal(runCliRaw(["help", ...key.split(" ")], env).stdout, viaFlag.stdout, key);
+      assert.equal(runCliRaw([...key.split(" "), "-h"], env).stdout, viaFlag.stdout, key);
+    }
+
+    const group = runCliRaw(["cluster", "--help"], env).stdout;
+    for (const s of ["create", "set", "rm", "delete"]) assert.match(group, new RegExp(`  ${s}`));
+    assert.match(runCliRaw(["help", "project"], env).stdout, /mv <id\|root-path>/);
+
+    const rm = runCliRaw(["cluster", "rm", "--help"], env).stdout;
+    assert.match(rm, /bare --rules clears all rules/);
+    assert.doesNotMatch(runCliRaw(["list", "--help"], env).stdout, /--rule/);
+
+    // --help wins over validation and never mutates.
+    const yardDir = join(root, "yard");
+    assert.equal(runCliRaw(["init", yardDir], env).status, 0);
+    const repoDir = join(root, "app");
+    initGitRepo(repoDir);
+    assert.equal(runCli(["attach", repoDir], env).status, 0);
+    const branchesDir = join(yardDir, "state", "app", "branches");
+    mkdirSync(branchesDir, { recursive: true });
+    const orphan = join(branchesDir, "old-feat.md");
+    writeFileSync(orphan, "# orphan\n");
+    assert.equal(runCli(["prune"], env).json.orphaned, 1);
+    for (const args of [
+      ["cluster", "set", "--help"],
+      ["detach", "--help"],
+      ["prune", "--apply", "--help"],
+      ["cluster", "create", "foo", "--rule", "base", "--help"],
+      ["cluster", "create", "foo", "--bogus", "--help"],
+      ["prune", "--path", "--help"],
+      ["cluster", "create", "--rule", "--help"],
+      ["resume", "--path", "--help"],
+      ["help", "cluster", "rm", "--email"],
+    ]) {
+      const r = runCliRaw(args, env);
+      assert.equal(r.status, 0, args.join(" "));
+      assert.match(r.stdout, /Usage: llmyard/);
+    }
+    assert.doesNotMatch(readFileSync(join(yardDir, "yard.yaml"), "utf8"), /foo/);
+    assert.ok(existsSync(orphan));
+    assert.equal(runCliRaw(["help", "help"], env).stdout, global);
+    // Flag values are skipped when locating help targets.
+    const clusterHelp = runCliRaw(["cluster", "--help"], env).stdout;
+    const rmHelp = runCliRaw(["cluster", "rm", "--help"], env).stdout;
+    assert.equal(runCliRaw(["help", "--yard", "X", "cluster"], env).stdout, clusterHelp);
+    assert.equal(runCliRaw(["help", "--yard", "X", "cluster", "rm"], env).stdout, rmHelp);
+    assert.equal(runCliRaw(["--yard", "help", "help", "cluster"], env).stdout, clusterHelp);
+    // Pinned: tokens after "--" are not treated as help targets.
+    assert.equal(runCliRaw(["help", "--", "cluster"], env).stdout, global);
+
+    for (const args of [["help", "nope"], ["nope", "--help"], ["cluster", "bogus", "--help"], ["help", "cluster", "bogus"]]) {
+      const r = runCliRaw(args, env);
+      assert.equal(r.status, 1, args.join(" "));
+      assert.match(r.stderr, /Unknown/);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("doctor provider setup checks use HOME", () => {
   const root = makeTempRoot("llmyard-prov-");
   try {
@@ -2798,4 +2876,17 @@ test("doctor codex check accepts raw (symlinked) yard path", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("command help lists exactly the flags each command accepts", async () => {
+  const { COMMAND_HELP } = await import("../dist/help.js");
+  const { COMMAND_SPECS, COMMON_FLAGS, SUB_ALLOWED } = await import("../dist/specs.js");
+  const allowed = {};
+  for (const [k, v] of Object.entries(COMMAND_SPECS)) allowed[k] = new Set(v.flags);
+  for (const [k, v] of Object.entries(SUB_ALLOWED)) allowed[k] = new Set([...v].filter((f) => !COMMON_FLAGS.includes(f)));
+  for (const [key, want] of Object.entries(allowed)) {
+    const listed = new Set([...COMMAND_HELP[key].matchAll(/^ {2}--([a-z-]+)/gm)].map((m) => m[1]));
+    assert.deepEqual([...listed].sort(), [...want].sort(), key);
+  }
+  for (const key of Object.keys(COMMAND_HELP)) assert.ok(key in allowed || ["yard", "cluster", "project"].includes(key), key);
 });

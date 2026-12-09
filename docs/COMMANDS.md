@@ -20,7 +20,7 @@ Every command accepts only the flags and positional arguments listed under it, p
 | `--yard <dir>` | Override Yard directory for this invocation |
 | `LLMYARD_HOME` | Yard directory (default `~/.llmyard`, may be a symlink) |
 | `--json` | Print structured JSON instead of text (all commands) |
-| `-h`, `--help` | Show CLI usage summary |
+| `-h`, `--help` | Show the global usage summary, or help for one command (`llmyard <cmd> [sub] --help`, same as `llmyard help <cmd> [sub]`). Takes precedence over all validation; nothing is executed |
 | `-v`, `--version` | Print installed `llmyard` version |
 
 ---
