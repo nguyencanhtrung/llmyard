@@ -21,6 +21,12 @@ import {
   cmdYardSet,
   formatResumeMarkdown,
 } from "./commands.js";
+import { commandHelp } from "./help.js";
+import {
+  COMMAND_SPECS,
+  COMMON_FLAGS,
+  SUB_ALLOWED,
+} from "./specs.js";
 import { resolveYardHome } from "./fs-utils.js";
 import {
   formatAttach,
@@ -85,6 +91,8 @@ Command-specific options:
   --brief, --diff          Shorter output / include diff hunks (resume)
   --older-than <Nd>        Only handoffs older than N days (prune)
   --apply                  Delete orphaned handoffs (prune)
+
+Run "llmyard <command> --help" for details.
 `;
 
 const CLI_OPTIONS = {
@@ -158,7 +166,7 @@ const PRE_CMD_VALUE_FLAGS = new Set([
 
 const SUBCOMMANDS = new Set(["create", "set", "rm", "delete", "mv"]);
 
-function detectCommandSub(rawArgs: string[]): [string | undefined, string | undefined] {
+function scanPositionals(rawArgs: string[], max: number): string[] {
   const pos: string[] = [];
   for (let i = 0; i < rawArgs.length; i++) {
     const arg = rawArgs[i]!;
@@ -182,8 +190,13 @@ function detectCommandSub(rawArgs: string[]): [string | undefined, string | unde
       continue;
     }
     pos.push(arg);
-    if (pos.length >= 2) break;
+    if (pos.length >= max) break;
   }
+  return pos;
+}
+
+function detectCommandSub(rawArgs: string[]): [string | undefined, string | undefined] {
+  const pos = scanPositionals(rawArgs, 2);
   return [pos[0], pos[1]];
 }
 
@@ -311,22 +324,6 @@ function assertAllowedFlags(
   }
 }
 
-const COMMON_FLAGS = ["yard", "json", "help", "version"];
-const PROPERTY_FLAGS = ["rule", "rules", "email", "wiki"];
-
-/** Allowed flags and max positional args (after the command) per command. */
-const COMMAND_SPECS: Record<string, { flags: string[]; maxArgs: number }> = {
-  init: { flags: [], maxArgs: 1 },
-  attach: { flags: [...PROPERTY_FLAGS, "id", "cluster"], maxArgs: 1 },
-  detach: { flags: ["dry-run", "archive"], maxArgs: 1 },
-  sync: { flags: ["path", "dry-run"], maxArgs: 1 },
-  resolve: { flags: ["path"], maxArgs: 1 },
-  resume: { flags: ["path", "brief", "diff"], maxArgs: 0 },
-  prune: { flags: ["path", "older-than", "apply"], maxArgs: 1 },
-  list: { flags: [], maxArgs: 0 },
-  doctor: { flags: [], maxArgs: 0 },
-};
-
 function assertCommandUsage(
   cmd: string,
   values: Record<string, unknown>,
@@ -342,16 +339,6 @@ function assertCommandUsage(
   }
 }
 
-const YARD_SET_ALLOWED = new Set([...COMMON_FLAGS, "email", "provider", "providers"]);
-const YARD_RM_ALLOWED = new Set([...COMMON_FLAGS, "email", "provider", "providers"]);
-const CLUSTER_CREATE_ALLOWED = new Set([...COMMON_FLAGS, ...PROPERTY_FLAGS]);
-const CLUSTER_SET_ALLOWED = new Set([...COMMON_FLAGS, ...PROPERTY_FLAGS]);
-const CLUSTER_RM_ALLOWED = new Set([...COMMON_FLAGS, ...PROPERTY_FLAGS]);
-const CLUSTER_DELETE_ALLOWED = new Set(COMMON_FLAGS);
-const PROJECT_SET_ALLOWED = new Set([...COMMON_FLAGS, "cluster", ...PROPERTY_FLAGS]);
-const PROJECT_RM_ALLOWED = new Set([...COMMON_FLAGS, "cluster", ...PROPERTY_FLAGS]);
-const PROJECT_MV_ALLOWED = new Set([...COMMON_FLAGS, "id", "path"]);
-
 const wantsJson = (): boolean => process.argv.slice(2).includes("--json");
 
 function emit<T>(result: T, format: (r: T) => string): void {
@@ -361,6 +348,19 @@ function emit<T>(result: T, format: (r: T) => string): void {
 function main(): void {
   const rawArgs = process.argv.slice(2);
   const [detectedCmd, detectedSub] = detectCommandSub(rawArgs);
+  // Help wins before any strict parsing or validation.
+  const dd = rawArgs.indexOf("--");
+  const flagArgs = dd < 0 ? rawArgs : rawArgs.slice(0, dd);
+  const hasHelpFlag = flagArgs.includes("--help") || flagArgs.includes("-h");
+  if (detectedCmd === "help" || (hasHelpFlag && detectedCmd)) {
+    let target: string | undefined = detectedCmd;
+    let sub: string | undefined = detectedSub;
+    if (detectedCmd === "help") {
+      [, target, sub] = scanPositionals(rawArgs, 3);
+    }
+    console.log(target && target !== "help" ? commandHelp(target, sub) : HELP);
+    return;
+  }
   const isRmSub =
     (detectedCmd === "cluster" || detectedCmd === "project" || detectedCmd === "yard") &&
     detectedSub === "rm";
@@ -426,14 +426,7 @@ function main(): void {
       if (sub !== "create" && sub !== "set" && sub !== "rm" && sub !== "delete") {
         throw new Error(`Unknown cluster subcommand: ${sub ?? "(missing)"}. Expected "create", "set", "rm", or "delete".`);
       }
-      const allowed =
-        sub === "create"
-          ? CLUSTER_CREATE_ALLOWED
-          : sub === "set"
-            ? CLUSTER_SET_ALLOWED
-            : sub === "rm"
-              ? CLUSTER_RM_ALLOWED
-              : CLUSTER_DELETE_ALLOWED;
+      const allowed = SUB_ALLOWED[`cluster ${sub}`]!;
       assertAllowedFlags(values, allowed, `cluster ${sub}`);
       assertNonEmptyOptionValues(values);
       if (positionals.length > 3) {
@@ -476,7 +469,7 @@ function main(): void {
       if (sub !== "set" && sub !== "rm") {
         throw new Error(`Unknown yard subcommand: ${sub ?? "(missing)"}. Expected "set" or "rm".`);
       }
-      assertAllowedFlags(values, sub === "set" ? YARD_SET_ALLOWED : YARD_RM_ALLOWED, `yard ${sub}`);
+      assertAllowedFlags(values, SUB_ALLOWED[`yard ${sub}`]!, `yard ${sub}`);
       assertNonEmptyOptionValues(values);
       if (positionals.length > 2) {
         throw new Error(`yard ${sub} accepts no positional arguments, got "${positionals[2]}"`);
@@ -502,8 +495,7 @@ function main(): void {
       if (sub !== "set" && sub !== "rm" && sub !== "mv") {
         throw new Error(`Unknown project subcommand: ${sub ?? "(missing)"}. Expected "set", "rm", or "mv".`);
       }
-      const allowed =
-        sub === "set" ? PROJECT_SET_ALLOWED : sub === "rm" ? PROJECT_RM_ALLOWED : PROJECT_MV_ALLOWED;
+      const allowed = SUB_ALLOWED[`project ${sub}`]!;
       assertAllowedFlags(values, allowed, `project ${sub}`);
       assertNonEmptyOptionValues(values);
       if (positionals.length > 3) {
