@@ -118,6 +118,7 @@ export function formatDoctor(r: DoctorReport): string {
         r.findings.map((f) => [
           `${f.severity === "error" ? bad("error  ") : st("yellow", "warning")}  ${dim(f.code)}${pad(f.code, w)}${f.message}`,
           ...(f.target ? [`${" ".repeat(9)}${path(f.target)}`] : []),
+          ...(f.fix ? [`${" ".repeat(9)}${dim(`fix: ${f.fix}`)}`] : []),
         ]),
       ),
     );

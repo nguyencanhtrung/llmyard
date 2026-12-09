@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { checkProviderSetup } from "./provider-checks.js";
 import { randomBytes } from "node:crypto";
 import {
   copyFileSync,
@@ -12,7 +13,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { isMap, isScalar, isSeq, YAMLMap, YAMLSeq } from "yaml";
 import {
@@ -1575,9 +1577,20 @@ function findBranchHandoffs(
   return candidates;
 }
 
+/** Single-quote a path for a copy-pasteable shell hint when it has special characters. */
+function shq(p: string): string {
+  return /^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replaceAll("'", "'\\''")}'`;
+}
+
 /** Run mechanical health checks (no repo or yard.yaml changes) on the Yard and attached projects. */
-export function cmdDoctor(yardDir: string): DoctorReport {
+export function cmdDoctor(yardDir: string, opts: { rawYard?: string } = {}): DoctorReport {
   const resolvedYard = canonicalPath(yardDir);
+  // Hints must target this yard: add --yard (or LLMYARD_HOME for the installer) when it is not the default.
+  // Compare with the real default, not resolveYardHome(): LLMYARD_HOME may not be set where the hint is run.
+  // With LLMYARD_HOME set, always spell out --yard: the hint may run where the env differs.
+  const isDefaultYard =
+    !process.env.LLMYARD_HOME?.trim() && resolvedYard === canonicalPath(join(homedir(), ".llmyard"));
+  const yf = isDefaultYard ? "" : ` --yard ${shq(resolvedYard)}`;
   const { config, findings } = loadYard(resolvedYard);
 
   const ownerPath = join(resolvedYard, "OWNER.md");
@@ -1602,6 +1615,7 @@ export function cmdDoctor(yardDir: string): DoctorReport {
       severity: "error",
       message: `Required base rule missing: ${baseRule}`,
       target: baseRule,
+      fix: `llmyard init${isDefaultYard ? "" : ` ${shq(resolvedYard)}`}`,
     });
   }
 
@@ -1616,6 +1630,7 @@ export function cmdDoctor(yardDir: string): DoctorReport {
             severity: "error",
             message: `Cluster "${name}" references missing rule "${r}" (${rulePath})`,
             target: rulePath,
+            fix: `mkdir -p ${shq(dirname(rulePath))} && touch ${shq(rulePath)}`,
           });
         }
       }
@@ -1654,6 +1669,7 @@ export function cmdDoctor(yardDir: string): DoctorReport {
         severity: "error",
         message: `Project "${project.id}" references undefined cluster "${project.cluster}"`,
         target: project.id,
+        fix: `llmyard cluster create ${shq(project.cluster)}${yf} (or: llmyard project rm ${shq(project.id)} --cluster${yf})`,
       });
     }
 
@@ -1696,6 +1712,7 @@ export function cmdDoctor(yardDir: string): DoctorReport {
         severity: "error",
         message: `Project "${project.id}" path does not exist: ${resolved.path}`,
         target: resolved.path,
+        fix: `llmyard project mv ${shq(project.id)} --path <new-path>${yf} (or: llmyard detach ${shq(project.id)}${yf})`,
       });
       continue;
     }
@@ -1718,6 +1735,7 @@ export function cmdDoctor(yardDir: string): DoctorReport {
           severity: "error",
           message: `Project "${project.id}" references missing rule file: ${ruleFile}`,
           target: ruleFile,
+          fix: `mkdir -p ${shq(dirname(ruleFile))} && touch ${shq(ruleFile)}`,
         });
       }
     }
@@ -1728,6 +1746,7 @@ export function cmdDoctor(yardDir: string): DoctorReport {
         severity: "error",
         message: `Project "${project.id}" state_dir does not exist: ${resolved.state_dir}`,
         target: resolved.state_dir,
+        fix: `mkdir -p ${shq(resolved.state_dir)}`,
       });
     } else {
       if (!isDirWritable(resolved.state_dir)) {
@@ -1778,6 +1797,8 @@ export function cmdDoctor(yardDir: string): DoctorReport {
           severity: "error",
           message: `Project "${project.id}" entrypoint ${ep.path} managed block is ${state}`,
           target: ep.path,
+          // sync refuses duplicate/malformed blocks (see cmdSync); those need a manual edit.
+          ...(state === "missing" || state === "mismatch" ? { fix: `llmyard sync ${shq(project.id)}${yf}` } : {}),
         });
       }
     }
@@ -1789,6 +1810,7 @@ export function cmdDoctor(yardDir: string): DoctorReport {
         severity: "error",
         message: `Project "${project.id}" points to a linked worktree instead of main checkout (${gitInfo.mainCheckout})`,
         target: resolved.path,
+        fix: `llmyard project mv ${shq(project.id)} --path ${shq(gitInfo.mainCheckout)}${yf}`,
       });
     }
 
@@ -1800,23 +1822,32 @@ export function cmdDoctor(yardDir: string): DoctorReport {
           severity: "error",
           message: `Project "${project.id}" local git user.email is "${localEmail ?? "(unset)"}" (expected "${resolved.email}")`,
           target: resolved.path,
+          fix: `git -C ${shq(resolved.path)} config user.email ${shq(resolved.email)}`,
         });
       }
     }
 
     if (gitInfo && gitInfo.headSha !== null) {
+      const uncommitted: Array<{ filename: string; path: string; rel: string }> = [];
       for (const ep of dedupeEntrypointPaths(resolved.path, entrypoints)) {
         if (!isPathInside(ep.targetKey, resolved.path)) continue;
         const relPath = relative(resolved.path, ep.targetKey);
         const committed = readCommittedFile(resolved.path, relPath);
         if (!committed || !committed.includes(MANAGED_BLOCK_START)) {
-          findings.push({
-            code: "managed_block_uncommitted",
-            severity: "warning",
-            message: `Project "${project.id}" entrypoint ${ep.filename} managed block is missing from committed HEAD`,
-            target: ep.path,
-          });
+          uncommitted.push({ filename: ep.filename, path: ep.path, rel: relPath });
         }
+      }
+      if (uncommitted.length > 0) {
+        const g = `git -C ${shq(resolved.path)}`;
+        const files = uncommitted.map((u) => shq(u.rel)).join(" ");
+        findings.push({
+          code: "managed_block_uncommitted",
+          severity: "warning",
+          message: `Project "${project.id}" entrypoint ${uncommitted.map((u) => u.filename).join(", ")} managed block is missing from committed HEAD`,
+          target: uncommitted[0]!.path,
+          // `commit -- <files>` (--only) so other staged files are not swept in.
+          fix: `llmyard sync ${shq(project.id)}${yf} && ${g} add ${files} && ${g} commit -m "chore: add llmyard block" -- ${files}`,
+        });
       }
     }
 
@@ -1826,8 +1857,9 @@ export function cmdDoctor(yardDir: string): DoctorReport {
       findings.push({
         code: "orphaned_handoffs",
         severity: "warning",
-        message: `Project "${project.id}" has ${orphanedHandoffs.length} orphaned branch handoff(s); run "llmyard prune ${project.id} --apply"`,
+        message: `Project "${project.id}" has ${orphanedHandoffs.length} orphaned branch handoff(s)`,
         target: join(resolved.state_dir, "branches"),
+        fix: `llmyard prune ${shq(project.id)} --apply${yf}`,
       });
     }
     for (const h of handoffs) {
@@ -1844,6 +1876,15 @@ export function cmdDoctor(yardDir: string): DoctorReport {
       }
     }
   }
+
+  const homeDir = homedir();
+  const stateForms = new Set<string>([join(resolvedYard, "state")]);
+  const rawYard = opts.rawYard ?? process.env["LLMYARD_HOME"];
+  if (rawYard) stateForms.add(join(resolve(rawYard), "state"));
+  for (const f of [...stateForms]) {
+    if (f.startsWith(homeDir + sep)) stateForms.add(`~${f.slice(homeDir.length)}`);
+  }
+  findings.push(...checkProviderSetup([...stateForms], config.providers, isDefaultYard ? "" : `LLMYARD_HOME=${shq(resolvedYard)} `));
 
   const tools: Record<string, boolean> = {
     git: isCommandOnPath("git"),

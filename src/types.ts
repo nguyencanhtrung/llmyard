@@ -171,6 +171,8 @@ export interface DoctorFinding {
   severity: "error" | "warning";
   message: string;
   target?: string;
+  /** Concrete command or short action that resolves the finding. */
+  fix?: string;
 }
 
 export interface DoctorReport {

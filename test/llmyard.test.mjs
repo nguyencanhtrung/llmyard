@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -27,6 +27,10 @@ function makeTempRoot(prefix) {
   return realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 }
 
+// Empty fake HOME so provider setup checks never see the real machine's ~/.claude etc.
+const FAKE_HOME = makeTempRoot("llmyard-home-");
+after(() => rmSync(FAKE_HOME, { recursive: true, force: true }));
+
 // Text is the default output; tests assert on JSON, so request it (resume keeps its own flags).
 function runCli(args, env = {}, cwd = undefined) {
   return runCliRaw(args[0] === "resume" || args.includes("--json") ? args : [...args, "--json"], env, cwd);
@@ -38,7 +42,7 @@ function runCliRaw(args, env = {}, cwd = undefined) {
     stdout = execFileSync(process.execPath, [CLI, ...args], {
       cwd,
       encoding: "utf8",
-      env: { ...process.env, ...env },
+      env: { ...process.env, HOME: FAKE_HOME, ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (err) {
@@ -992,6 +996,10 @@ test("prune dry-run vs --apply, active branch/worktree retention, --older-than, 
     const codes = new Set(docWarn.json.findings.map((f) => f.code));
     assert.ok(codes.has("managed_block_uncommitted"));
     assert.ok(codes.has("orphaned_handoffs"));
+    const orphFinding = docWarn.json.findings.find((f) => f.code === "orphaned_handoffs");
+    assert.equal(orphFinding.fix, `llmyard prune app --apply --yard ${yardDir}`);
+    assert.doesNotMatch(orphFinding.message, /prune/);
+    assert.match(docWarn.json.findings.find((f) => f.code === "managed_block_uncommitted").fix, /^llmyard sync app --yard \S+ && git -C .* add .* && git -C .* commit -m .* -- /);
     assert.ok(codes.has("owner_line_budget"));
     assert.ok(codes.has("context_line_budget"));
     assert.ok(codes.has("handoff_line_budget"));
@@ -2666,6 +2674,127 @@ test("detach --archive moves state/<id>/ to state/.archive/ with collision safet
     // doctor and prune remain clean with state/.archive/ present.
     assert.equal(runCli(["doctor"], { LLMYARD_HOME: yardDir }).json.ok, true);
     assert.equal(runCli(["prune"], { LLMYARD_HOME: yardDir }).status, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("doctor fix hints on findings", () => {
+  const root = makeTempRoot("llmyard-fix-");
+  try {
+    const yardDir = join(root, "yard");
+    const repo = join(root, "repo");
+    mkdirSync(repo);
+    execFileSync("git", ["init", "-q", repo]);
+    const env = { LLMYARD_HOME: yardDir };
+    assert.equal(runCli(["init", yardDir], env).status, 0);
+    assert.equal(runCli(["attach", repo, "--id", "p1", "--email", "me@example.com"], env).status, 0);
+    execFileSync("git", ["-C", repo, "config", "user.email", "x@y.z"]);
+    writeFileSync(join(repo, "AGENTS.md"), "hello\n");
+    const doc = runCli(["doctor"], env);
+    const mism = doc.json.findings.find((f) => f.code === "git_email_mismatch");
+    assert.match(mism.fix, /^git -C \S+ config user\.email me@example\.com$/);
+    // text output renders fix line
+    const text = runCliRaw(["doctor"], env);
+    assert.match(text.stdout, /fix: git -C .* config user\.email/);
+    // missing state dir
+    rmSync(join(yardDir, "state", "p1"), { recursive: true });
+    const doc3 = runCli(["doctor"], env);
+    assert.match(doc3.json.findings.find((f) => f.code === "missing_state_dir").fix, /^mkdir -p /);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("doctor provider setup checks use HOME", () => {
+  const root = makeTempRoot("llmyard-prov-");
+  try {
+    const yardDir = join(root, "yard");
+    const home = join(root, "home");
+    mkdirSync(home);
+    const env = { LLMYARD_HOME: yardDir, HOME: home };
+    assert.equal(runCli(["init", yardDir], env).status, 0);
+    const codes = () => runCli(["doctor"], env).json.findings.filter((f) => f.code.startsWith("missing_provider_"));
+    assert.equal(codes().length, 0);
+
+    mkdirSync(join(home, ".claude"));
+    let f = codes();
+    assert.equal(f.length, 1);
+    assert.equal(f[0].code, "missing_provider_hook");
+    assert.equal(f[0].severity, "warning");
+    assert.match(f[0].fix, /--with-hooks/);
+    assert.equal(runCli(["doctor"], env).json.ok, true);
+
+    // invalid JSON -> warning, no crash
+    writeFileSync(join(home, ".claude", "settings.json"), "{nope");
+    f = codes();
+    assert.equal(f.length, 1);
+    assert.match(f[0].message, /unreadable/);
+
+    writeFileSync(
+      join(home, ".claude", "settings.json"),
+      JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: 'llmyard resume --path . --brief' }] }] } }),
+    );
+    assert.equal(codes().length, 0);
+
+    // codex: missing then present
+    mkdirSync(join(home, ".codex"));
+    f = runCli(["doctor"], env).json.findings.filter((x) => x.code === "missing_provider_writable_root");
+    assert.equal(f.length, 1);
+    const stateDir = join(yardDir, "state");
+    writeFileSync(
+      join(home, ".codex", "config.toml"),
+      `[sandbox_workspace_write]\nwritable_roots = [${JSON.stringify(stateDir)}]\n`,
+    );
+    assert.equal(runCli(["doctor"], env).json.findings.filter((x) => x.code === "missing_provider_writable_root").length, 0);
+
+    // antigravity: provider not in yard providers -> no check
+    mkdirSync(join(home, ".gemini"));
+    assert.equal(codes().length, 1);
+    const yamlPath = join(yardDir, "yard.yaml");
+    const yamlText = readFileSync(yamlPath, "utf8");
+    writeFileSync(yamlPath, yamlText.replace(/^providers:.*$/m, "providers: [claude]"));
+    assert.equal(codes().length, 0);
+    writeFileSync(yamlPath, yamlText.replace(/^providers:.*$/m, "providers: [antigravity]"));
+    assert.equal(codes().length, 1);
+    mkdirSync(join(home, ".gemini", "config"));
+    writeFileSync(
+      join(home, ".gemini", "config", "hooks.json"),
+      JSON.stringify({ llmyard: { SessionStart: [{ type: "command", command: "node /x/llmyard-resume.mjs" }] } }),
+    );
+    assert.equal(codes().length, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("doctor codex check accepts raw (symlinked) yard path", () => {
+  const root = makeTempRoot("llmyard-codex-link-");
+  try {
+    const real = join(root, "real-yard");
+    const link = join(root, "link-yard");
+    const home = join(root, "home");
+    mkdirSync(home);
+    mkdirSync(join(home, ".codex"));
+    mkdirSync(real);
+    symlinkSync(real, link);
+    const env = { LLMYARD_HOME: link, HOME: home };
+    assert.equal(runCli(["init", link], env).status, 0);
+    const warn = () => runCli(["doctor"], env).json.findings.filter((f) => f.code === "missing_provider_writable_root");
+    assert.equal(warn().length, 1);
+    const viaFlag = runCli(["doctor", "--yard", link], { HOME: home, LLMYARD_HOME: "" });
+    assert.match(
+      runCli(["doctor"], env).json.findings.find((f) => f.code === "missing_provider_writable_root").fix,
+      /\| LLMYARD_HOME=\S+ bash -s/,
+    );
+    assert.match(
+      viaFlag.json.findings.find((f) => f.code === "missing_provider_writable_root").fix,
+      /\| LLMYARD_HOME=\S+ bash -s/,
+    );
+    writeFileSync(join(home, ".codex", "config.toml"), `[sandbox_workspace_write]\nwritable_roots = [${JSON.stringify(join(link, "state"))}]\n`);
+    assert.equal(warn().length, 0);
+    writeFileSync(join(home, ".codex", "config.toml"), `[sandbox_workspace_write]\nwritable_roots = [${JSON.stringify(join(real, "state"))}]\n`);
+    assert.equal(warn().length, 0);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
