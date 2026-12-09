@@ -34,7 +34,7 @@ Requires **Node.js `^22.18.0 || >=24.0.0`** and **`git`**.
 ```bash
 npm install -g llmyard
 llmyard init
-llmyard attach /path/to/my-app --rule git-workflow --rule evidence --rule verification
+llmyard attach /path/to/my-app --rules git-workflow,evidence,verification
 ```
 
 On a fresh machine without Node.js/npm (or to also configure `SessionStart` hooks and sandbox writable roots interactively), run the guided installer:
@@ -57,8 +57,10 @@ See [docs/COMMANDS.md](docs/COMMANDS.md) for the full command reference, flags, 
 
 ```bash
 llmyard init
-llmyard cluster set studio --create --rule git-workflow --rule evidence --email dev@example.com
+llmyard cluster create studio --rules git-workflow,evidence --email dev@example.com
 llmyard attach ../my-app --cluster studio --rule verification
+llmyard project set my-app --rule evidence
+llmyard project rm my-app --rule verification
 llmyard resume --path . [--brief] [--diff] [--json]
 llmyard detach my-app --dry-run   # preview what detach would edit or delete
 llmyard doctor

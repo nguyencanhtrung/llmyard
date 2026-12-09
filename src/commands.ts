@@ -44,7 +44,7 @@ import {
   PROVIDER_ENTRYPOINTS,
   SAFE_SLUG_RE,
   type ClusterConfig,
-  type ClusterRmResult,
+  type ClusterDeleteResult,
   type ClusterSetResult,
   type DoctorFinding,
   type DoctorReport,
@@ -55,12 +55,14 @@ import {
   type LlmtopSessionSummary,
   type ParsedProject,
   type ProjectConfig,
+  type ProjectMutationResult,
   type PruneCandidate,
   type PruneReport,
   type RedactionReport,
   type ResolveResult,
   type ResumeReport,
   type SiblingWorktreeSummary,
+  type YardConfig,
 } from "./types.js";
 import {
   assertValidSlug,
@@ -80,65 +82,89 @@ projects: []
 
 const STARTER_RULES_DIR = fileURLToPath(new URL("../templates/rules", import.meta.url));
 
-export interface RuleMutationOptions {
-  rules?: string[];
-  addRules?: string[];
-  rmRules?: string[];
-  clearRules?: boolean;
-}
-
-export interface AttachOptions extends RuleMutationOptions {
+export interface AttachOptions {
   id?: string;
   cluster?: string;
+  rules?: string[];
   email?: string;
   wiki?: string;
-  clearCluster?: boolean;
-  clearWiki?: boolean;
-  clearEmail?: boolean;
 }
 
-export interface ClusterSetOptions extends RuleMutationOptions {
-  create?: boolean;
+export interface ClusterCreateOptions {
+  rules?: string[];
   email?: string;
   wiki?: string;
-  clearWiki?: boolean;
-  clearEmail?: boolean;
 }
 
-/** Validate and merge rule list updates (--rule, --add-rule, --rm-rule, --clear-rules). */
-function resolveRuleList(
+export interface ClusterSetOptions {
+  rules?: string[];
+  email?: string;
+  wiki?: string;
+}
+
+export interface ClusterRmOptions {
+  rules?: string[];
+  clearAllRules?: boolean;
+  email?: boolean;
+  wiki?: boolean;
+}
+
+export interface ProjectSetOptions {
+  cluster?: string;
+  rules?: string[];
+  email?: string;
+  wiki?: string;
+}
+
+export interface ProjectRmOptions {
+  cluster?: boolean;
+  rules?: string[];
+  clearAllRules?: boolean;
+  email?: boolean;
+  wiki?: boolean;
+}
+
+/** Validate and merge added rules (--rule / --rules) into an existing rule list. */
+function mergeAddedRules(
   existing: string[] | undefined,
-  opts: RuleMutationOptions,
+  toAdd: string[] | undefined,
   yardDir: string,
-  cmdLabel: string,
 ): string[] | undefined {
-  const hasRules = Boolean(opts.rules && opts.rules.length > 0);
-  const hasAdd = Boolean(opts.addRules && opts.addRules.length > 0);
-  const hasRm = Boolean(opts.rmRules && opts.rmRules.length > 0);
+  if (!toAdd || toAdd.length === 0) return existing;
 
-  if (hasRules && opts.clearRules) {
-    throw new Error(`${cmdLabel} accepts either --rule or --clear-rules, not both`);
-  }
-  if (hasRules && (hasAdd || hasRm)) {
-    throw new Error(`${cmdLabel} cannot combine --rule with --add-rule or --rm-rule`);
-  }
-  if (opts.clearRules && (hasAdd || hasRm)) {
-    throw new Error(`${cmdLabel} cannot combine --clear-rules with --add-rule or --rm-rule`);
-  }
-
-  for (const r of [...(opts.rules ?? []), ...(opts.addRules ?? [])]) {
+  for (const r of toAdd) {
     assertValidSlug(r, "rule name");
     if (!existsSync(join(yardDir, "rules", `${r}.md`))) {
       throw new Error(`Rule "${r}" does not exist (${join(yardDir, "rules", `${r}.md`)})`);
     }
   }
-  const addSet = new Set(opts.addRules ?? []);
+
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const r of [...(existing ?? []), ...toAdd]) {
+    if (seen.has(r)) continue;
+    seen.add(r);
+    deduped.push(r);
+  }
+  return deduped.length > 0 ? deduped : undefined;
+}
+
+/** Validate and remove rules (--rule / --rules) or clear all rules (bare --rules). */
+function applyRemovedRules(
+  existing: string[] | undefined,
+  toRemove: string[] | undefined,
+  clearAll: boolean | undefined,
+  cmdLabel: string,
+): string[] | undefined {
+  if (clearAll && toRemove && toRemove.length > 0) {
+    throw new Error(`${cmdLabel} cannot combine --rules (clear all) with specific rule names`);
+  }
+  if (clearAll) return undefined;
+  if (!toRemove || toRemove.length === 0) return existing;
+
   const rmSet = new Set<string>();
-  for (const r of opts.rmRules ?? []) {
+  for (const r of toRemove) {
     assertValidSlug(r, "rule name");
-    if (addSet.has(r)) {
-      throw new Error(`${cmdLabel} cannot both add and remove rule "${r}"`);
-    }
     if (!(existing ?? []).includes(r)) {
       throw new Error(
         `Rule "${r}" is not in the current list (${existing && existing.length > 0 ? existing.join(", ") : "none"})`,
@@ -147,18 +173,40 @@ function resolveRuleList(
     rmSet.add(r);
   }
 
-  if (opts.clearRules) return undefined;
-  if (!hasRules && !hasAdd && !hasRm) return existing;
+  const remaining = (existing ?? []).filter((r) => !rmSet.has(r));
+  return remaining.length > 0 ? remaining : undefined;
+}
 
-  const base = hasRules ? opts.rules! : [...(existing ?? []), ...(opts.addRules ?? [])];
-  const deduped: string[] = [];
-  const seen = new Set<string>();
-  for (const r of base) {
-    if (rmSet.has(r) || seen.has(r)) continue;
-    seen.add(r);
-    deduped.push(r);
+/** Find a registered project by exact id or canonical root path (rejects paths inside a project). */
+function findRegisteredProject(
+  yardDir: string,
+  projects: ParsedProject[],
+  targetOrId: string,
+): ParsedProject {
+  if (targetOrId.trim() === "") {
+    throw new Error("Project id or path cannot be empty");
   }
-  return deduped.length > 0 ? deduped : undefined;
+  const byId = projects.find((p) => p.id === targetOrId);
+  if (byId) return byId;
+
+  const abs = canonicalPath(targetOrId);
+  const byRoot = projects.find((p) => resolveYardRelative(yardDir, p.path) === abs);
+  if (byRoot) return byRoot;
+
+  let inside: ParsedProject | null = null;
+  let bestLen = -1;
+  for (const p of projects) {
+    const pAbs = resolveYardRelative(yardDir, p.path);
+    if (isPathInside(abs, pAbs) && pAbs.length > bestLen) {
+      inside = p;
+      bestLen = pAbs.length;
+    }
+  }
+  if (inside) {
+    throw new Error(`Path is inside project "${inside.id}"; pass "${inside.id}" or its root path`);
+  }
+
+  throw new Error(`Project "${targetOrId}" is not registered in ${join(yardDir, "yard.yaml")}`);
 }
 
 /** Find a pair in a YAMLMap by stringified scalar key (handles unquoted numeric keys like `123:`). */
@@ -294,6 +342,9 @@ export function cmdAttach(
   targetPath: string,
   opts: AttachOptions,
 ): ResolveResult & { entrypoints: Record<string, string> } {
+  if (targetPath.trim() === "") {
+    throw new Error("attach target path cannot be empty");
+  }
   const { doc, config, findings } = loadYard(yardDir);
   assertCleanYardForWrite(findings, yardDir);
 
@@ -329,16 +380,6 @@ export function cmdAttach(
     );
   }
 
-  if (opts.cluster !== undefined && opts.clearCluster) {
-    throw new Error("attach accepts either --cluster or --clear-cluster, not both");
-  }
-  if (opts.wiki !== undefined && opts.clearWiki) {
-    throw new Error("attach accepts either --wiki or --clear-wiki, not both");
-  }
-  if (opts.email !== undefined && opts.clearEmail) {
-    throw new Error("attach accepts either --email or --clear-email, not both");
-  }
-
   if (opts.cluster) {
     assertValidSlug(opts.cluster, "cluster name");
     if (!config.clusters || !Object.hasOwn(config.clusters, opts.cluster)) {
@@ -348,18 +389,10 @@ export function cmdAttach(
 
   const existing = byPath;
   const storedPath = existing ? existing.path : toProjectPathForYard(yardDir, repoRoot);
-  const mergedRules = resolveRuleList(existing?.rules, opts, yardDir, "attach");
-  const mergedCluster = opts.clearCluster
-    ? undefined
-    : (opts.cluster ?? existing?.cluster);
-  const mergedWiki = opts.clearWiki
-    ? undefined
-    : opts.wiki
-      ? resolveValidWiki(yardDir, opts.wiki)
-      : existing?.wiki;
-  const mergedEmail = opts.clearEmail
-    ? undefined
-    : (opts.email ?? existing?.email);
+  const mergedRules = mergeAddedRules(existing?.rules, opts.rules, yardDir);
+  const mergedCluster = opts.cluster ?? existing?.cluster;
+  const mergedWiki = opts.wiki ? resolveValidWiki(yardDir, opts.wiki) : existing?.wiki;
+  const mergedEmail = opts.email ?? existing?.email;
 
   // Verify all entrypoint paths stay inside repoRoot (and outside .git), and blocks are not duplicate/malformed before mutating anything.
   const entrypointTargets = dedupeEntrypointPaths(repoRoot, getEnabledEntrypoints(config));
@@ -447,40 +480,23 @@ export function cmdAttach(
   return { ...resolved, entrypoints };
 }
 
-/** Create or update a cluster in yard.yaml (idempotent; preserves comments). */
-export function cmdClusterSet(
+/** Create a new cluster in yard.yaml (preserves comments). */
+export function cmdClusterCreate(
   yardDir: string,
   name: string,
-  opts: ClusterSetOptions,
+  opts: ClusterCreateOptions,
 ): ClusterSetResult {
   assertValidSlug(name, "cluster name");
   const { doc, config, findings } = loadYard(yardDir);
   assertCleanYardForWrite(findings, yardDir);
 
-  if (opts.wiki !== undefined && opts.clearWiki) {
-    throw new Error("cluster set accepts either --wiki or --clear-wiki, not both");
-  }
-  if (opts.email !== undefined && opts.clearEmail) {
-    throw new Error("cluster set accepts either --email or --clear-email, not both");
+  if (config.clusters && Object.hasOwn(config.clusters, name)) {
+    throw new Error(`Cluster "${name}" already exists; use "llmyard cluster set ${name}" to update it.`);
   }
 
-  const existing =
-    config.clusters && Object.hasOwn(config.clusters, name) ? config.clusters[name]! : null;
-  if (!existing && !opts.create) {
-    const near = closestName(name, Object.keys(config.clusters ?? {}));
-    throw new Error(
-      `Cluster "${name}" not found; ${near ? `did you mean "${near}"? ` : ""}Pass --create to create it.`,
-    );
-  }
-  const mergedRules = resolveRuleList(existing?.rules, opts, yardDir, "cluster set");
-  const mergedWiki = opts.clearWiki
-    ? undefined
-    : opts.wiki
-      ? resolveValidWiki(yardDir, opts.wiki)
-      : existing?.wiki;
-  const mergedEmail = opts.clearEmail
-    ? undefined
-    : (opts.email ?? existing?.email);
+  const mergedRules = mergeAddedRules(undefined, opts.rules, yardDir);
+  const mergedWiki = opts.wiki ? resolveValidWiki(yardDir, opts.wiki) : undefined;
+  const mergedEmail = opts.email;
 
   const rawClustersNode = doc.get("clusters", true);
   let clustersNode: YAMLMap;
@@ -497,38 +513,169 @@ export function cmdClusterSet(
   if (mergedWiki) entryObj.wiki = mergedWiki;
   if (mergedEmail) entryObj.email = mergedEmail;
 
-  let yamlChanged = false;
-  if (existing) {
-    const pair = findMapPair(clustersNode, name);
-    if (!pair || !isMap(pair.value)) {
-      throw new Error(`Cluster "${name}" node in yard.yaml is not a mapping`);
+  const node = doc.createNode(entryObj) as YAMLMap;
+  node.flow = false;
+  clustersNode.set(name, node);
+  saveYard(yardDir, doc);
+
+  return {
+    yard: canonicalPath(yardDir),
+    cluster: name,
+    action: "created",
+    config: entryObj,
+  };
+}
+
+/** Sync local git user.email on member projects that inherit from the updated cluster. */
+function syncClusterMemberEmails(
+  yardDir: string,
+  config: YardConfig,
+  clusterName: string,
+  updatedCluster: ClusterConfig,
+): void {
+  const updatedConfig: YardConfig = {
+    ...config,
+    clusters: { ...(config.clusters ?? {}), [clusterName]: updatedCluster },
+  };
+  for (const p of config.projects ?? []) {
+    if (p.cluster !== clusterName || p.email) continue;
+    const projectAbs = resolveYardRelative(yardDir, p.path);
+    if (!existsSync(projectAbs)) continue;
+    const gitInfo = inspectGitRepo(projectAbs);
+    if (!gitInfo || gitInfo.toplevel !== projectAbs) continue;
+    const resolved = resolveProjectConfig(yardDir, updatedConfig, p, projectAbs);
+    if (resolved.email) {
+      setLocalGitEmail(projectAbs, resolved.email);
     }
-    const existingNode = pair.value;
-    existingNode.flow = false;
-    if (syncField(existingNode, "rules", mergedRules, existing.rules)) yamlChanged = true;
-    if (syncField(existingNode, "wiki", mergedWiki, existing.wiki)) yamlChanged = true;
-    if (syncField(existingNode, "email", mergedEmail, existing.email)) yamlChanged = true;
-  } else {
-    const node = doc.createNode(entryObj) as YAMLMap;
-    node.flow = false;
-    clustersNode.set(name, node);
-    yamlChanged = true;
   }
+}
+
+/** Update an existing cluster in yard.yaml (idempotent; preserves comments). */
+export function cmdClusterSet(
+  yardDir: string,
+  name: string,
+  opts: ClusterSetOptions,
+): ClusterSetResult {
+  assertValidSlug(name, "cluster name");
+  const { doc, config, findings } = loadYard(yardDir);
+  assertCleanYardForWrite(findings, yardDir);
+
+  const existing =
+    config.clusters && Object.hasOwn(config.clusters, name) ? config.clusters[name]! : null;
+  if (!existing) {
+    const near = closestName(name, Object.keys(config.clusters ?? {}));
+    throw new Error(
+      `Cluster "${name}" not found; ${near ? `did you mean "${near}"? ` : ""}Use "llmyard cluster create ${name}" to create it.`,
+    );
+  }
+
+  const mergedRules = mergeAddedRules(existing.rules, opts.rules, yardDir);
+  const mergedWiki = opts.wiki ? resolveValidWiki(yardDir, opts.wiki) : existing.wiki;
+  const mergedEmail = opts.email ?? existing.email;
+
+  const rawClustersNode = doc.get("clusters", true);
+  if (!isMap(rawClustersNode)) {
+    throw new Error(`Cluster "${name}" node in yard.yaml is not a mapping`);
+  }
+  rawClustersNode.flow = false;
+
+  const pair = findMapPair(rawClustersNode, name);
+  if (!pair || !isMap(pair.value)) {
+    throw new Error(`Cluster "${name}" node in yard.yaml is not a mapping`);
+  }
+  const existingNode = pair.value;
+  existingNode.flow = false;
+
+  let yamlChanged = false;
+  if (syncField(existingNode, "rules", mergedRules, existing.rules)) yamlChanged = true;
+  if (syncField(existingNode, "wiki", mergedWiki, existing.wiki)) yamlChanged = true;
+  if (syncField(existingNode, "email", mergedEmail, existing.email)) yamlChanged = true;
 
   if (yamlChanged) {
     saveYard(yardDir, doc);
   }
 
+  const entryObj: ClusterConfig = {};
+  if (mergedRules && mergedRules.length > 0) entryObj.rules = mergedRules;
+  if (mergedWiki) entryObj.wiki = mergedWiki;
+  if (mergedEmail) entryObj.email = mergedEmail;
+
+  if (opts.email !== undefined) {
+    syncClusterMemberEmails(yardDir, config, name, entryObj);
+  }
+
   return {
     yard: canonicalPath(yardDir),
     cluster: name,
-    action: !existing ? "created" : yamlChanged ? "updated" : "unchanged",
+    action: yamlChanged ? "updated" : "unchanged",
     config: entryObj,
   };
 }
 
-/** Remove an unused cluster from yard.yaml. */
-export function cmdClusterRm(yardDir: string, name: string): ClusterRmResult {
+/** Remove one or more properties from an existing cluster in yard.yaml. */
+export function cmdClusterRm(
+  yardDir: string,
+  name: string,
+  opts: ClusterRmOptions,
+): ClusterSetResult {
+  assertValidSlug(name, "cluster name");
+  const hasRules = Boolean(opts.rules && opts.rules.length > 0);
+  if (!opts.clearAllRules && !hasRules && !opts.email && !opts.wiki) {
+    throw new Error(
+      `cluster rm requires at least one property flag (--rule, --rules, --email, --wiki). To delete the cluster itself, run "llmyard cluster delete ${name}".`,
+    );
+  }
+
+  const { doc, config, findings } = loadYard(yardDir);
+  assertCleanYardForWrite(findings, yardDir);
+
+  const existing =
+    config.clusters && Object.hasOwn(config.clusters, name) ? config.clusters[name]! : null;
+  if (!existing) {
+    const near = closestName(name, Object.keys(config.clusters ?? {}));
+    throw new Error(`Cluster "${name}" not found${near ? `; did you mean "${near}"?` : ""}`);
+  }
+
+  const nextRules = applyRemovedRules(existing.rules, opts.rules, opts.clearAllRules, "cluster rm");
+  const nextEmail = opts.email ? undefined : existing.email;
+  const nextWiki = opts.wiki ? undefined : existing.wiki;
+
+  const rawClustersNode = doc.get("clusters", true);
+  const pair = isMap(rawClustersNode) ? findMapPair(rawClustersNode, name) : undefined;
+  if (!pair || !isMap(pair.value)) {
+    throw new Error(`Cluster "${name}" node in yard.yaml is not a mapping`);
+  }
+  const existingNode = pair.value;
+  existingNode.flow = false;
+
+  let yamlChanged = false;
+  if (syncField(existingNode, "rules", nextRules, existing.rules)) yamlChanged = true;
+  if (syncField(existingNode, "wiki", nextWiki, existing.wiki)) yamlChanged = true;
+  if (syncField(existingNode, "email", nextEmail, existing.email)) yamlChanged = true;
+
+  if (yamlChanged) {
+    saveYard(yardDir, doc);
+  }
+
+  const entryObj: ClusterConfig = {};
+  if (nextRules && nextRules.length > 0) entryObj.rules = nextRules;
+  if (nextWiki) entryObj.wiki = nextWiki;
+  if (nextEmail) entryObj.email = nextEmail;
+
+  if (opts.email) {
+    syncClusterMemberEmails(yardDir, config, name, entryObj);
+  }
+
+  return {
+    yard: canonicalPath(yardDir),
+    cluster: name,
+    action: yamlChanged ? "updated" : "unchanged",
+    config: entryObj,
+  };
+}
+
+/** Delete an unused cluster from yard.yaml. */
+export function cmdClusterDelete(yardDir: string, name: string): ClusterDeleteResult {
   assertValidSlug(name, "cluster name");
   const { doc, config, findings } = loadYard(yardDir);
   assertCleanYardForWrite(findings, yardDir);
@@ -540,7 +687,7 @@ export function cmdClusterRm(yardDir: string, name: string): ClusterRmResult {
   const refs = (config.projects ?? []).filter((p) => p.cluster === name).map((p) => p.id);
   if (refs.length > 0) {
     throw new Error(
-      `Cannot remove cluster "${name}": still referenced by project(s): ${refs.join(", ")}. Run "llmyard attach <path> --clear-cluster" (or detach) first.`,
+      `Cannot delete cluster "${name}": still referenced by project(s): ${refs.join(", ")}. Run "llmyard project rm <id> --cluster" (or detach) first.`,
     );
   }
 
@@ -554,7 +701,159 @@ export function cmdClusterRm(yardDir: string, name: string): ClusterRmResult {
   return {
     yard: canonicalPath(yardDir),
     cluster: name,
-    removed: true,
+    deleted: true,
+  };
+}
+
+/** Update properties of an already-attached project by id or root path. */
+export function cmdProjectSet(
+  yardDir: string,
+  targetOrId: string,
+  opts: ProjectSetOptions,
+): ProjectMutationResult {
+  const { doc, config, findings } = loadYard(yardDir);
+  assertCleanYardForWrite(findings, yardDir);
+
+  const existing = findRegisteredProject(yardDir, config.projects ?? [], targetOrId);
+
+  if (opts.cluster) {
+    assertValidSlug(opts.cluster, "cluster name");
+    if (!config.clusters || !Object.hasOwn(config.clusters, opts.cluster)) {
+      throw new Error(`Cluster "${opts.cluster}" is not defined in yard.yaml`);
+    }
+  }
+
+  const mergedCluster = opts.cluster ?? existing.cluster;
+  const mergedRules = mergeAddedRules(existing.rules, opts.rules, yardDir);
+  const mergedWiki = opts.wiki ? resolveValidWiki(yardDir, opts.wiki) : existing.wiki;
+  const mergedEmail = opts.email ?? existing.email;
+
+  const projectsNode = doc.get("projects", true);
+  if (!isSeq(projectsNode) || existing.sourceIndex >= projectsNode.items.length) {
+    throw new Error(`Project "${existing.id}" node in yard.yaml is missing`);
+  }
+  const existingNode = projectsNode.items[existing.sourceIndex];
+  if (!isMap(existingNode)) {
+    throw new Error(`Project "${existing.id}" node in yard.yaml is not a mapping`);
+  }
+
+  let yamlChanged = false;
+  if (syncField(existingNode, "cluster", mergedCluster, existing.cluster)) yamlChanged = true;
+  if (syncField(existingNode, "rules", mergedRules, existing.rules)) yamlChanged = true;
+  if (syncField(existingNode, "wiki", mergedWiki, existing.wiki)) yamlChanged = true;
+  if (syncField(existingNode, "email", mergedEmail, existing.email)) yamlChanged = true;
+
+  if (yamlChanged) {
+    saveYard(yardDir, doc);
+  }
+
+  const projectAbs = resolveYardRelative(yardDir, existing.path);
+  const updatedProject: ProjectConfig = {
+    id: existing.id,
+    path: existing.path,
+    cluster: mergedCluster,
+    rules: mergedRules,
+    wiki: mergedWiki,
+    email: mergedEmail,
+  };
+  const resolved = resolveProjectConfig(yardDir, config, updatedProject, projectAbs);
+
+  if ((opts.email !== undefined || opts.cluster !== undefined) && existsSync(projectAbs)) {
+    const gitInfo = inspectGitRepo(projectAbs);
+    if (gitInfo && gitInfo.toplevel === projectAbs && resolved.email) {
+      setLocalGitEmail(projectAbs, resolved.email);
+    }
+  }
+
+  const entryObj: ClusterConfig = {};
+  if (mergedRules && mergedRules.length > 0) entryObj.rules = mergedRules;
+  if (mergedWiki) entryObj.wiki = mergedWiki;
+  if (mergedEmail) entryObj.email = mergedEmail;
+
+  return {
+    yard: canonicalPath(yardDir),
+    id: existing.id,
+    path: projectAbs,
+    action: yamlChanged ? "updated" : "unchanged",
+    cluster: mergedCluster ?? null,
+    config: entryObj,
+    resolved_email: resolved.email,
+  };
+}
+
+/** Remove one or more properties from an already-attached project by id or root path. */
+export function cmdProjectRm(
+  yardDir: string,
+  targetOrId: string,
+  opts: ProjectRmOptions,
+): ProjectMutationResult {
+  const hasRules = Boolean(opts.rules && opts.rules.length > 0);
+  if (!opts.cluster && !opts.clearAllRules && !hasRules && !opts.email && !opts.wiki) {
+    throw new Error(
+      `project rm requires at least one property flag (--cluster, --rule, --rules, --email, --wiki). To detach the project, run "llmyard detach ${targetOrId}".`,
+    );
+  }
+
+  const { doc, config, findings } = loadYard(yardDir);
+  assertCleanYardForWrite(findings, yardDir);
+
+  const existing = findRegisteredProject(yardDir, config.projects ?? [], targetOrId);
+
+  const nextCluster = opts.cluster ? undefined : existing.cluster;
+  const nextRules = applyRemovedRules(existing.rules, opts.rules, opts.clearAllRules, "project rm");
+  const nextEmail = opts.email ? undefined : existing.email;
+  const nextWiki = opts.wiki ? undefined : existing.wiki;
+
+  const projectsNode = doc.get("projects", true);
+  if (!isSeq(projectsNode) || existing.sourceIndex >= projectsNode.items.length) {
+    throw new Error(`Project "${existing.id}" node in yard.yaml is missing`);
+  }
+  const existingNode = projectsNode.items[existing.sourceIndex];
+  if (!isMap(existingNode)) {
+    throw new Error(`Project "${existing.id}" node in yard.yaml is not a mapping`);
+  }
+
+  let yamlChanged = false;
+  if (syncField(existingNode, "cluster", nextCluster, existing.cluster)) yamlChanged = true;
+  if (syncField(existingNode, "rules", nextRules, existing.rules)) yamlChanged = true;
+  if (syncField(existingNode, "wiki", nextWiki, existing.wiki)) yamlChanged = true;
+  if (syncField(existingNode, "email", nextEmail, existing.email)) yamlChanged = true;
+
+  if (yamlChanged) {
+    saveYard(yardDir, doc);
+  }
+
+  const projectAbs = resolveYardRelative(yardDir, existing.path);
+  const updatedProject: ProjectConfig = {
+    id: existing.id,
+    path: existing.path,
+    cluster: nextCluster,
+    rules: nextRules,
+    wiki: nextWiki,
+    email: nextEmail,
+  };
+  const resolved = resolveProjectConfig(yardDir, config, updatedProject, projectAbs);
+
+  if ((opts.email || opts.cluster) && existsSync(projectAbs)) {
+    const gitInfo = inspectGitRepo(projectAbs);
+    if (gitInfo && gitInfo.toplevel === projectAbs && resolved.email) {
+      setLocalGitEmail(projectAbs, resolved.email);
+    }
+  }
+
+  const entryObj: ClusterConfig = {};
+  if (nextRules && nextRules.length > 0) entryObj.rules = nextRules;
+  if (nextWiki) entryObj.wiki = nextWiki;
+  if (nextEmail) entryObj.email = nextEmail;
+
+  return {
+    yard: canonicalPath(yardDir),
+    id: existing.id,
+    path: projectAbs,
+    action: yamlChanged ? "updated" : "unchanged",
+    cluster: nextCluster ?? null,
+    config: entryObj,
+    resolved_email: resolved.email,
   };
 }
 
@@ -580,31 +879,7 @@ export function cmdDetach(
 
   const projects = config.projects ?? [];
   const dryRun = Boolean(opts.dryRun);
-
-  // 1) Exact id match, 2) canonical path equal to a registered project root.
-  let match = projects.find((p) => p.id === targetOrId);
-  if (!match) {
-    const abs = canonicalPath(targetOrId);
-    match = projects.find((p) => resolveYardRelative(yardDir, p.path) === abs);
-    if (!match) {
-      let inside: ParsedProject | null = null;
-      let bestLen = -1;
-      for (const p of projects) {
-        const pAbs = resolveYardRelative(yardDir, p.path);
-        if (isPathInside(abs, pAbs) && pAbs.length > bestLen) {
-          inside = p;
-          bestLen = pAbs.length;
-        }
-      }
-      if (inside) {
-        throw new Error(`Path is inside project "${inside.id}"; pass "${inside.id}" or its root path`);
-      }
-    }
-  }
-
-  if (!match) {
-    throw new Error(`Project "${targetOrId}" is not registered in ${join(yardDir, "yard.yaml")}`);
-  }
+  const match = findRegisteredProject(yardDir, projects, targetOrId);
 
   const projectAbs = resolveYardRelative(yardDir, match.path);
 

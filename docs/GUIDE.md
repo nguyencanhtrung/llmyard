@@ -22,7 +22,7 @@ llmyard init
 After initialization, customize your central Yard (`$LLMYARD_HOME`, default `~/.llmyard`):
 
 - **`~/.llmyard/OWNER.md`** *(optional, see [External State](CONCEPTS.md#6-external-state--managed-block))*: cross-project preferences (communication style, standing approvals, rules you never want repeated).
-- **`~/.llmyard/yard.yaml`** or via CLI: configure default `email`, domain [clusters](CONCEPTS.md#2-cluster-clustersname) (`llmyard cluster set` / `llmyard cluster rm`), and attached `projects` — see [CLI Reference](COMMANDS.md).
+- **`~/.llmyard/yard.yaml`** or via CLI: configure default `email`, domain [clusters](CONCEPTS.md#2-cluster-clustersname) (`llmyard cluster create` / `set` / `rm` / `delete`), and attached `projects` — see [CLI Reference](COMMANDS.md).
 
 ---
 
@@ -70,7 +70,7 @@ Run `attach` from the **main checkout** of a Git repository (linked worktrees ar
 llmyard attach /path/to/my-app --cluster my-cluster --rule git-workflow --wiki /path/to/wiki
 ```
 
-Re-running `llmyard attach /path/to/my-app ...` updates only the flags you pass (`--cluster`, `--rule` to replace the full list, `--add-rule` / `--rm-rule` to edit incrementally, `--wiki`, `--email`) and preserves the rest. Use `--clear-cluster` to detach the project from its cluster (drops cluster defaults while keeping project overrides, falling back to Yard defaults; repo-local `git config --local user.email` is left unchanged if no email resolves), or use `--clear-rules`, `--clear-wiki`, and `--clear-email` to drop project overrides (see [Core Concepts](CONCEPTS.md#5-wiki--git-email-closest-wins-inheritance)).
+Use `llmyard project set <id|path> ...` (or re-run `llmyard attach <path> ...`) to add rules or update `cluster`, `wiki`, and `email` while preserving untouched fields. Use `llmyard project rm <id|path> --cluster` to detach the project from its cluster (drops cluster defaults while keeping project overrides, falling back to Yard defaults; repo-local `git config --local user.email` is left unchanged if no email resolves), or `--rules`, `--wiki`, and `--email` to drop project overrides (see [Core Concepts](CONCEPTS.md#5-wiki--git-email-closest-wins-inheritance)).
 
 Commit the updated `CLAUDE.md` and `AGENTS.md` managed blocks (`<!-- llmyard:start/end -->`) to your default branch so every future branch and Git worktree inherits them automatically.
 
