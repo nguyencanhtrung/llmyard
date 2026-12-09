@@ -45,7 +45,7 @@ import {
   formatYardMutation,
 } from "./format.js";
 
-const VERSION = "0.2.2";
+const VERSION = "0.2.3";
 
 const HELP = `llmyard v${VERSION} — File-first, multi-project AI coding harness
 
