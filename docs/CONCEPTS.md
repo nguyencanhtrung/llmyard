@@ -52,7 +52,7 @@ rule_files = dedupe([base.md] + cluster.rules + project.rules)
 
 ### Managing rules via CLI
 
-On both `llmyard cluster set <name>` and `llmyard attach <path>`, use `--rule` to replace the list, `--add-rule` / `--rm-rule` to edit incrementally (combinable with each other, mutually exclusive with `--rule` and `--clear-rules`), or `--clear-rules` to reset — see [CLI Reference](COMMANDS.md).
+On `llmyard cluster create/set <name>`, `llmyard attach <path>`, and `llmyard project set <id|path>`, use `--rule <name>` or `--rules <a,b,...>` to add rules (merged and deduped). Use `llmyard cluster rm <name>` or `llmyard project rm <id|path>` with `--rule <name>` / `--rules <a,b,...>` to remove specific rules, or bare `--rules` to clear all rules — see [CLI Reference](COMMANDS.md).
 
 ---
 
@@ -61,7 +61,7 @@ On both `llmyard cluster set <name>` and `llmyard attach <path>`, use `--rule` t
 - **`wiki`**: path to a domain or project knowledge base (for example, an `llm-wiki` or Obsidian vault directory). Resolves `project → cluster → null` (Yard has no global `wiki`).
 - **`email`**: repo-local Git author email (`git config --local user.email`) expected for commits in that repository. Resolves `project → cluster → yard → null`.
 
-Use `--clear-wiki` on `llmyard attach` to fall back to the cluster's `wiki` (or `null` if none), and `--clear-email` to fall back to the cluster or Yard default.
+Use `llmyard project rm <id|path> --wiki` to fall back to the cluster's `wiki` (or `null` if none), and `llmyard project rm <id|path> --email` to fall back to the cluster or Yard default.
 
 ### Multi-project, multi-cluster & multi-wiki layout
 
@@ -80,8 +80,8 @@ Use `--clear-wiki` on `llmyard attach` to fall back to the cluster's `wiki` (or 
 
 ```bash
 # 1. Define clusters with separate rules, wikis, and optional email
-llmyard cluster set studio --create --rule git-workflow --rule verification --wiki ~/wikis/studio
-llmyard cluster set robotics --create --rule evidence --wiki ~/wikis/robotics --email lab@example.com
+llmyard cluster create studio --rules git-workflow,verification --wiki ~/wikis/studio
+llmyard cluster create robotics --rule evidence --wiki ~/wikis/robotics --email lab@example.com
 
 # 2. Attach projects to clusters (and override wiki on one project)
 llmyard attach ~/code/app-a --cluster studio

@@ -3,13 +3,15 @@ import { sep } from "node:path";
 import { styleText } from "node:util";
 import type {
   ClusterConfig,
-  ClusterRmResult,
+  ClusterDeleteResult,
   ClusterSetResult,
   DoctorReport,
   ListReport,
+  ProjectMutationResult,
   PruneReport,
   ResolveResult,
 } from "./types.js";
+import { resolveYardRelative } from "./yard.js";
 
 /** Shorten paths under $HOME to `~` for display. */
 export function tildify(p: string): string {
@@ -168,20 +170,30 @@ export function formatPrune(r: PruneReport): string {
 const done = (s: string) => `${ok("✓")} ${s}`;
 
 /** Cluster properties as tree lines; `indent` is the prefix before the tree glyphs. */
-function describeConfig(c: ClusterConfig, indent = "  "): string[] {
+function describeConfig(c: ClusterConfig, indent = "  ", yardDir?: string): string[] {
   const out = [];
   if (c.rules) out.push([`${dim("rules")}  ${c.rules.length ? c.rules.map(rule).join(dim(", ")) : dim("(none)")}`]);
   if (c.email) out.push([`${dim("email")}  ${c.email}`]);
-  if (c.wiki) out.push([`${dim("wiki")}   ${path(c.wiki)}`]);
+  if (c.wiki) out.push([`${dim("wiki")}   ${path(yardDir ? resolveYardRelative(yardDir, c.wiki) : c.wiki)}`]);
   return out.length ? tree(out, indent) : [indent + dim("└─ (no properties)")];
 }
 
 export function formatClusterSet(r: ClusterSetResult): string {
-  return [done(`Cluster ${cluster(r.cluster)} ${r.action}`), ...describeConfig(r.config)].join("\n");
+  return [done(`Cluster ${cluster(r.cluster)} ${r.action}`), ...describeConfig(r.config, "  ", r.yard)].join("\n");
 }
 
-export function formatClusterRm(r: ClusterRmResult): string {
-  return r.removed ? done(`Cluster ${cluster(r.cluster)} removed`) : `Cluster ${cluster(r.cluster)} not found, nothing removed`;
+export function formatClusterDelete(r: ClusterDeleteResult): string {
+  return r.deleted ? done(`Cluster ${cluster(r.cluster)} deleted`) : `Cluster ${cluster(r.cluster)} not found, nothing deleted`;
+}
+
+export function formatProjectMutation(r: ProjectMutationResult): string {
+  const rows: string[][] = [];
+  if (r.cluster) rows.push([`${dim("cluster")}  ${cluster(r.cluster)}`]);
+  if (r.config.rules) rows.push([`${dim("rules")}    ${r.config.rules.length ? r.config.rules.map(rule).join(dim(", ")) : dim("(none)")}`]);
+  if (r.config.email) rows.push([`${dim("email")}    ${r.config.email}`]);
+  if (r.config.wiki) rows.push([`${dim("wiki")}     ${path(resolveYardRelative(r.yard, r.config.wiki))}`]);
+  const body = rows.length ? tree(rows, "  ") : ["  " + dim("└─ (no properties)")];
+  return [done(`Project ${id(r.id)} ${r.action}`), ...body].join("\n");
 }
 
 export function formatAttach(r: ResolveResult & { entrypoints: Record<string, string> }): string {

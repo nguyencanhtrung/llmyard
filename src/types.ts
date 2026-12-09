@@ -201,8 +201,18 @@ export interface ClusterSetResult {
   config: ClusterConfig;
 }
 
-export interface ClusterRmResult {
+export interface ClusterDeleteResult {
   yard: string;
   cluster: string;
-  removed: boolean;
+  deleted: boolean;
+}
+
+export interface ProjectMutationResult {
+  yard: string;
+  id: string;
+  path: string;
+  action: "updated" | "unchanged";
+  cluster: string | null;
+  config: ClusterConfig;
+  resolved_email: string | null;
 }

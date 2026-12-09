@@ -2,12 +2,16 @@
 import { parseArgs } from "node:util";
 import {
   cmdAttach,
+  cmdClusterCreate,
+  cmdClusterDelete,
   cmdClusterRm,
   cmdClusterSet,
   cmdDetach,
   cmdDoctor,
   cmdInit,
   cmdList,
+  cmdProjectRm,
+  cmdProjectSet,
   cmdPrune,
   cmdResolve,
   cmdResume,
@@ -16,13 +20,14 @@ import {
 import { resolveYardHome } from "./fs-utils.js";
 import {
   formatAttach,
-  formatClusterRm,
+  formatClusterDelete,
   formatClusterSet,
   formatDetach,
   formatDoctor,
   formatError,
   formatInit,
   formatList,
+  formatProjectMutation,
   formatPrune,
   formatResolve,
 } from "./format.js";
@@ -33,9 +38,13 @@ const HELP = `llmyard v${VERSION} — File-first, multi-project AI coding harnes
 
 Usage:
   llmyard init [dir]
-  llmyard cluster set <name> [--create] [options]
-  llmyard cluster rm <name>
+  llmyard cluster create <name> [options]
+  llmyard cluster set <name> [options]
+  llmyard cluster rm <name> [property flags]
+  llmyard cluster delete <name>
   llmyard attach <path> [options]
+  llmyard project set <id|root-path> [options]
+  llmyard project rm <id|root-path> [property flags]
   llmyard detach <id|root-path> [--dry-run]
   llmyard resolve [<id> | --path <dir>]
   llmyard resume [--path <dir>] [--brief] [--diff] [--json]
@@ -51,18 +60,12 @@ Common options (all commands):
   --yard <dir>             Override Yard directory (env: LLMYARD_HOME)
 
 Command-specific options:
-  --create                 Create the cluster if missing (cluster set)
-  --rule <name>            Replace rule list, repeatable (cluster set / attach)
-  --add-rule <name>        Add rule(s), repeatable (cluster set / attach)
-  --rm-rule <name>         Remove rule(s), repeatable; must be in the list (cluster set / attach)
-  --email <addr>           Set Git user.email (cluster set / attach)
-  --wiki <path>            Set wiki path (cluster set / attach)
-  --clear-rules            Clear rules (cluster set / attach)
-  --clear-email            Clear email (cluster set / attach)
-  --clear-wiki             Clear wiki (cluster set / attach)
+  --rule <name>            Add or remove a rule, repeatable (cluster create/set/rm, attach, project set/rm)
+  --rules <a,b,...>        Comma-separated rules; bare --rules on rm clears all rules
+  --email <addr> / --email Set Git user.email (create/set/attach) or remove it (rm)
+  --wiki <path> / --wiki   Set wiki path (create/set/attach) or remove it (rm)
+  --cluster <c> / --cluster Assign cluster (attach, project set) or remove it (project rm)
   --id <id>                Project ID (attach)
-  --cluster <name>         Assign cluster (attach)
-  --clear-cluster          Clear cluster (attach)
   --dry-run                Report what would change, touch nothing (detach)
   --path <dir>             Directory to look up (resolve / resume / prune)
   --brief, --diff          Shorter output / include diff hunks (resume)
@@ -75,24 +78,25 @@ const CLI_OPTIONS = {
   id: { type: "string" },
   cluster: { type: "string" },
   rule: { type: "string", multiple: true },
-  "add-rule": { type: "string", multiple: true },
-  "rm-rule": { type: "string", multiple: true },
+  rules: { type: "string", multiple: true },
   email: { type: "string" },
   wiki: { type: "string" },
-  "clear-cluster": { type: "boolean" },
-  "clear-rules": { type: "boolean" },
-  "clear-email": { type: "boolean" },
-  "clear-wiki": { type: "boolean" },
   path: { type: "string" },
   brief: { type: "boolean" },
   diff: { type: "boolean" },
   json: { type: "boolean" },
   apply: { type: "boolean" },
-  create: { type: "boolean" },
   "dry-run": { type: "boolean" },
   "older-than": { type: "string" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
+} as const;
+
+const RM_CLI_OPTIONS = {
+  ...CLI_OPTIONS,
+  cluster: { type: "boolean" },
+  email: { type: "boolean" },
+  wiki: { type: "boolean" },
 } as const;
 
 function isResumeInvocation(args: string[]): boolean {
@@ -119,7 +123,133 @@ const STRING_OPTION_KEYS = [
   "older-than",
 ] as const;
 
-const MULTI_STRING_OPTION_KEYS = ["rule", "add-rule", "rm-rule"] as const;
+const MULTI_STRING_OPTION_KEYS = ["rule", "rules"] as const;
+
+const PRE_CMD_VALUE_FLAGS = new Set([
+  "--yard",
+  "--id",
+  "--cluster",
+  "--rule",
+  "--rules",
+  "--email",
+  "--wiki",
+  "--path",
+  "--older-than",
+]);
+
+const SUBCOMMANDS = new Set(["create", "set", "rm", "delete"]);
+
+function detectCommandSub(rawArgs: string[]): [string | undefined, string | undefined] {
+  const pos: string[] = [];
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i]!;
+    if (arg === "--") break;
+    if (arg.startsWith("-")) {
+      const next = rawArgs[i + 1];
+      if (arg === "--yard" && next !== undefined) {
+        i++;
+      } else if (PRE_CMD_VALUE_FLAGS.has(arg) && next !== undefined && !next.startsWith("-")) {
+        const afterNext = rawArgs[i + 2];
+        const nextIsTargetCmd = pos.length === 0 && (next === "cluster" || next === "project");
+        const nextIsTargetRm =
+          pos.length === 1 &&
+          next === "rm" &&
+          (afterNext === undefined || !SUBCOMMANDS.has(afterNext));
+        if (!nextIsTargetCmd && !nextIsTargetRm) {
+          i++;
+        }
+      }
+      continue;
+    }
+    pos.push(arg);
+    if (pos.length >= 2) break;
+  }
+  return [pos[0], pos[1]];
+}
+
+function countPositionalsAfter(rawArgs: string[], startIdx: number): number {
+  let count = 0;
+  for (let j = startIdx; j < rawArgs.length; j++) {
+    const t = rawArgs[j]!;
+    if (t === "--") {
+      count += rawArgs.length - j - 1;
+      break;
+    }
+    if (t.startsWith("-")) {
+      if ((t === "--yard" || t === "--rule" || t === "--rules") && j + 1 < rawArgs.length) {
+        const val = rawArgs[j + 1]!;
+        if (!val.startsWith("-")) j++;
+      }
+      continue;
+    }
+    count++;
+  }
+  return count;
+}
+
+function extractClearAllRules(rawArgs: string[]): { args: string[]; clearAllRules: boolean } {
+  const args: string[] = [];
+  let clearAllRules = false;
+  let posCount = 0;
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i]!;
+    if (arg === "--") {
+      args.push(...rawArgs.slice(i));
+      break;
+    }
+    if (arg === "--rules") {
+      const next = rawArgs[i + 1];
+      if (
+        next === undefined ||
+        next.startsWith("-") ||
+        (posCount < 3 && countPositionalsAfter(rawArgs, i + 2) < 3 - posCount)
+      ) {
+        clearAllRules = true;
+        continue;
+      }
+      args.push(arg, next);
+      i++;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      args.push(arg);
+      if ((arg === "--yard" || arg === "--rule") && i + 1 < rawArgs.length) {
+        args.push(rawArgs[i + 1]!);
+        i++;
+      }
+      continue;
+    }
+    posCount++;
+    args.push(arg);
+  }
+  return { args, clearAllRules };
+}
+
+function parseRuleTokens(
+  tokens: Array<{ kind: string; name?: string; value?: string }>,
+): string[] | undefined {
+  const parsed: string[] = [];
+  let sawRuleFlag = false;
+  for (const tok of tokens) {
+    if (tok.kind !== "option") continue;
+    if (tok.name === "rule") {
+      sawRuleFlag = true;
+      const trimmed = (tok.value ?? "").trim();
+      if (!trimmed) throw new Error("--rule cannot be empty");
+      parsed.push(trimmed);
+    } else if (tok.name === "rules") {
+      sawRuleFlag = true;
+      const raw = tok.value ?? "";
+      if (raw.trim() === "") throw new Error("--rules cannot be empty");
+      for (const part of raw.split(",")) {
+        const trimmed = part.trim();
+        if (!trimmed) throw new Error("--rules contains an empty rule name");
+        parsed.push(trimmed);
+      }
+    }
+  }
+  return sawRuleFlag ? parsed : undefined;
+}
 
 function assertNonEmptyOptionValues(values: Record<string, unknown>): void {
   for (const key of STRING_OPTION_KEYS) {
@@ -153,12 +283,12 @@ function assertAllowedFlags(
 }
 
 const COMMON_FLAGS = ["yard", "json", "help", "version"];
-const RULE_FLAGS = ["rule", "add-rule", "rm-rule", "email", "wiki", "clear-rules", "clear-email", "clear-wiki"];
+const PROPERTY_FLAGS = ["rule", "rules", "email", "wiki"];
 
 /** Allowed flags and max positional args (after the command) per command. */
 const COMMAND_SPECS: Record<string, { flags: string[]; maxArgs: number }> = {
   init: { flags: [], maxArgs: 1 },
-  attach: { flags: [...RULE_FLAGS, "id", "cluster", "clear-cluster"], maxArgs: 1 },
+  attach: { flags: [...PROPERTY_FLAGS, "id", "cluster"], maxArgs: 1 },
   detach: { flags: ["dry-run"], maxArgs: 1 },
   resolve: { flags: ["path"], maxArgs: 1 },
   resume: { flags: ["path", "brief", "diff"], maxArgs: 0 },
@@ -182,9 +312,12 @@ function assertCommandUsage(
   }
 }
 
-const CLUSTER_SET_ALLOWED = new Set([...COMMON_FLAGS, ...RULE_FLAGS, "create"]);
-
-const CLUSTER_RM_ALLOWED = new Set(COMMON_FLAGS);
+const CLUSTER_CREATE_ALLOWED = new Set([...COMMON_FLAGS, ...PROPERTY_FLAGS]);
+const CLUSTER_SET_ALLOWED = new Set([...COMMON_FLAGS, ...PROPERTY_FLAGS]);
+const CLUSTER_RM_ALLOWED = new Set([...COMMON_FLAGS, ...PROPERTY_FLAGS]);
+const CLUSTER_DELETE_ALLOWED = new Set(COMMON_FLAGS);
+const PROJECT_SET_ALLOWED = new Set([...COMMON_FLAGS, "cluster", ...PROPERTY_FLAGS]);
+const PROJECT_RM_ALLOWED = new Set([...COMMON_FLAGS, "cluster", ...PROPERTY_FLAGS]);
 
 const wantsJson = (): boolean => process.argv.slice(2).includes("--json");
 
@@ -193,10 +326,18 @@ function emit<T>(result: T, format: (r: T) => string): void {
 }
 
 function main(): void {
-  const { values, positionals } = parseArgs({
-    args: process.argv.slice(2),
+  const rawArgs = process.argv.slice(2);
+  const [detectedCmd, detectedSub] = detectCommandSub(rawArgs);
+  const isRmSub = (detectedCmd === "cluster" || detectedCmd === "project") && detectedSub === "rm";
+  const { args: parseInput, clearAllRules } = isRmSub
+    ? extractClearAllRules(rawArgs)
+    : { args: rawArgs, clearAllRules: false };
+
+  const { values, positionals, tokens } = parseArgs({
+    args: parseInput,
     allowPositionals: true,
-    options: CLI_OPTIONS,
+    tokens: true,
+    options: isRmSub ? RM_CLI_OPTIONS : CLI_OPTIONS,
   });
 
   if (values.version) {
@@ -210,11 +351,13 @@ function main(): void {
     return;
   }
 
-  assertNonEmptyOptionValues(values);
   if (cmd === "attach" && values.path !== undefined) {
     throw new Error("attach takes a positional <path>, not --path");
   }
-  assertCommandUsage(cmd, values, positionals);
+  if (cmd !== "cluster" && cmd !== "project") {
+    assertCommandUsage(cmd, values, positionals);
+    assertNonEmptyOptionValues(values);
+  }
 
   if (cmd === "init") {
     const targetYard = resolveYardHome(positionals[1] ?? values.yard);
@@ -231,17 +374,11 @@ function main(): void {
         throw new Error("attach requires <path>");
       }
       const result = cmdAttach(yardDir, target, {
-        id: values.id,
-        cluster: values.cluster,
-        rules: values.rule,
-        addRules: values["add-rule"],
-        rmRules: values["rm-rule"],
-        email: values.email,
-        wiki: values.wiki,
-        clearCluster: values["clear-cluster"],
-        clearRules: values["clear-rules"],
-        clearEmail: values["clear-email"],
-        clearWiki: values["clear-wiki"],
+        id: values.id as string | undefined,
+        cluster: values.cluster as string | undefined,
+        rules: parseRuleTokens(tokens),
+        email: values.email as string | undefined,
+        wiki: values.wiki as string | undefined,
       });
       emit(result, formatAttach);
       return;
@@ -249,33 +386,85 @@ function main(): void {
     case "cluster": {
       const sub = positionals[1];
       const name = positionals[2];
+      if (sub !== "create" && sub !== "set" && sub !== "rm" && sub !== "delete") {
+        throw new Error(`Unknown cluster subcommand: ${sub ?? "(missing)"}. Expected "create", "set", "rm", or "delete".`);
+      }
+      const allowed =
+        sub === "create"
+          ? CLUSTER_CREATE_ALLOWED
+          : sub === "set"
+            ? CLUSTER_SET_ALLOWED
+            : sub === "rm"
+              ? CLUSTER_RM_ALLOWED
+              : CLUSTER_DELETE_ALLOWED;
+      assertAllowedFlags(values, allowed, `cluster ${sub}`);
+      assertNonEmptyOptionValues(values);
       if (positionals.length > 3) {
-        throw new Error(`cluster ${sub ?? ""} accepts only <name>, got extra argument "${positionals[3]}"`);
+        throw new Error(`cluster ${sub} accepts only <name>, got extra argument "${positionals[3]}"`);
+      }
+      if (!name) throw new Error(`cluster ${sub} requires <name>`);
+      if (sub === "create") {
+        const result = cmdClusterCreate(yardDir, name, {
+          rules: parseRuleTokens(tokens),
+          email: values.email as string | undefined,
+          wiki: values.wiki as string | undefined,
+        });
+        emit(result, formatClusterSet);
+        return;
       }
       if (sub === "set") {
-        if (!name) throw new Error("cluster set requires <name>");
-        assertAllowedFlags(values, CLUSTER_SET_ALLOWED, "cluster set");
         const result = cmdClusterSet(yardDir, name, {
-          create: values.create,
-          rules: values.rule,
-          addRules: values["add-rule"],
-          rmRules: values["rm-rule"],
-          email: values.email,
-          wiki: values.wiki,
-          clearRules: values["clear-rules"],
-          clearEmail: values["clear-email"],
-          clearWiki: values["clear-wiki"],
+          rules: parseRuleTokens(tokens),
+          email: values.email as string | undefined,
+          wiki: values.wiki as string | undefined,
         });
         emit(result, formatClusterSet);
         return;
       }
       if (sub === "rm") {
-        if (!name) throw new Error("cluster rm requires <name>");
-        assertAllowedFlags(values, CLUSTER_RM_ALLOWED, "cluster rm");
-        emit(cmdClusterRm(yardDir, name), formatClusterRm);
+        const result = cmdClusterRm(yardDir, name, {
+          rules: parseRuleTokens(tokens),
+          clearAllRules,
+          email: Boolean(values.email),
+          wiki: Boolean(values.wiki),
+        });
+        emit(result, formatClusterSet);
         return;
       }
-      throw new Error(`Unknown cluster subcommand: ${sub ?? "(missing)"}. Expected "set" or "rm".`);
+      emit(cmdClusterDelete(yardDir, name), formatClusterDelete);
+      return;
+    }
+    case "project": {
+      const sub = positionals[1];
+      const target = positionals[2];
+      if (sub !== "set" && sub !== "rm") {
+        throw new Error(`Unknown project subcommand: ${sub ?? "(missing)"}. Expected "set" or "rm".`);
+      }
+      assertAllowedFlags(values, sub === "set" ? PROJECT_SET_ALLOWED : PROJECT_RM_ALLOWED, `project ${sub}`);
+      assertNonEmptyOptionValues(values);
+      if (positionals.length > 3) {
+        throw new Error(`project ${sub} accepts only <id|root-path>, got extra argument "${positionals[3]}"`);
+      }
+      if (!target) throw new Error(`project ${sub} requires <id|root-path>`);
+      if (sub === "set") {
+        const result = cmdProjectSet(yardDir, target, {
+          cluster: values.cluster as string | undefined,
+          rules: parseRuleTokens(tokens),
+          email: values.email as string | undefined,
+          wiki: values.wiki as string | undefined,
+        });
+        emit(result, formatProjectMutation);
+        return;
+      }
+      const result = cmdProjectRm(yardDir, target, {
+        cluster: Boolean(values.cluster),
+        rules: parseRuleTokens(tokens),
+        clearAllRules,
+        email: Boolean(values.email),
+        wiki: Boolean(values.wiki),
+      });
+      emit(result, formatProjectMutation);
+      return;
     }
     case "detach": {
       const target = positionals[1];

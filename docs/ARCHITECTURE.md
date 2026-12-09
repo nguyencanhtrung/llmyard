@@ -70,7 +70,7 @@ Because the block carries no local paths and `resolve` uses `git rev-parse --git
 
 ## 5. CLI Surface & `resolve` Contract
 
-All CLI commands (`init`, `cluster set`, `cluster rm`, `attach`, `detach`, `resolve`, `resume`, `prune`, `list`, `doctor`) print human-readable text by default (`resume` prints compact Markdown) and structured JSON with `--json`. See [CLI Reference](COMMANDS.md) for flags and examples.
+All CLI commands (`init`, `cluster create/set/rm/delete`, `attach`, `project set/rm`, `detach`, `resolve`, `resume`, `prune`, `list`, `doctor`) print human-readable text by default (`resume` prints compact Markdown) and structured JSON with `--json`. See [CLI Reference](COMMANDS.md) for flags and examples.
 
 `resolve --json` output (11 keys):
 

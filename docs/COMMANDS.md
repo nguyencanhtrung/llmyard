@@ -37,52 +37,109 @@ llmyard init ~/my-yard
 
 ---
 
-### `llmyard cluster set <name>`
-Create or update a domain cluster in `yard.yaml` (preserves comments and untouched fields). Creating a new cluster requires `--create`; without it an unknown name is an error that suggests the closest existing name (edit distance <= 2), e.g. `Cluster "stuido" not found; did you mean "studio"? Pass --create to create it.` `--create` on an existing cluster is a no-op. Validates that every rule in `--rule` / `--add-rule` exists under `<yard>/rules/<name>.md` and that `--wiki` points to an existing directory.
+### `llmyard cluster create <name>`
+Create a new domain cluster in `yard.yaml` (preserves comments). Fails if a cluster with that name already exists. Validates that every rule exists under `<yard>/rules/<name>.md` and that `--wiki` points to an existing directory.
 
 **Options:**
-- `--create`: Allow creating the cluster when it does not exist
-- `--rule <name>` *(repeatable)*: Replace the cluster's rule list
-- `--add-rule <name>` *(repeatable)*: Add a rule to the existing list
-- `--rm-rule <name>` *(repeatable)*: Remove a rule from the existing list; errors if the rule is not in it (`Rule "x" is not in the current list (a, b)`). `--add-rule` of a rule already present succeeds
-- `--email <addr>` / `--clear-email`: Set or remove cluster `email`
-- `--wiki <path>` / `--clear-wiki`: Set (resolved relative to cwd) or remove cluster `wiki`
-- `--clear-rules`: Remove all cluster rules
+- `--rule <name>` *(repeatable)*: Add a rule
+- `--rules <a,b,...>`: Add comma-separated rules (quote `"a, b"` if spaces are included)
+- `--email <addr>`: Set cluster `email`
+- `--wiki <path>`: Set cluster `wiki` (resolved relative to cwd)
 
 ```bash
-llmyard cluster set studio --create --rule git-workflow --rule evidence --email dev@example.com
-llmyard cluster set studio --add-rule verification
-llmyard cluster set studio --rm-rule evidence --clear-wiki
+llmyard cluster create studio --rules git-workflow,evidence --email dev@example.com
+```
+
+---
+
+### `llmyard cluster set <name>`
+Update an existing domain cluster in `yard.yaml` (preserves comments and untouched fields). An unknown name is an error that suggests the closest existing name (edit distance <= 2), e.g. `Cluster "stuido" not found; did you mean "studio"? Use "llmyard cluster create stuido" to create it.` `--rule` and `--rules` merge/dedup into existing rules. Updating `--email` automatically syncs `git config --local user.email` on attached member repos that do not override `email`.
+
+**Options:**
+- `--rule <name>` *(repeatable)*: Add a rule (merged with existing)
+- `--rules <a,b,...>`: Add comma-separated rules (merged with existing)
+- `--email <addr>`: Set cluster `email`
+- `--wiki <path>`: Set cluster `wiki` (resolved relative to cwd)
+
+```bash
+llmyard cluster set studio --rule verification
+llmyard cluster set studio --rules evidence,review --email team@example.com
 ```
 
 ---
 
 ### `llmyard cluster rm <name>`
+Remove one or more properties from an existing cluster in `yard.yaml`. Requires at least one property flag (otherwise errors and points to `llmyard cluster delete`). Removing a specific rule errors if it is not in the current list (`Rule "x" is not in the current list (a, b)`), and succeeds even if `<yard>/rules/x.md` was already deleted from disk. Removing `--email` automatically syncs `git config --local user.email` on attached member repos without a project `email` override when a Yard-level fallback `email` exists.
+
+**Options:**
+- `--rule <name>` *(repeatable)*: Remove a rule
+- `--rules [<a,b,...>]`: Remove specific comma-separated rules, or pass `--rules` with no value to remove all rules
+- `--email`: Remove cluster `email`
+- `--wiki`: Remove cluster `wiki`
+
+```bash
+llmyard cluster rm studio --rule evidence --wiki
+llmyard cluster rm studio --rules
+```
+
+---
+
+### `llmyard cluster delete <name>`
 Delete an unused cluster from `yard.yaml`. Refuses if any attached project still references it.
 
 ```bash
-llmyard cluster rm studio
+llmyard cluster delete studio
 ```
 
 ---
 
 ### `llmyard attach <path>`
-Register or update a repository from its main checkout (refuses linked Git worktrees). Creates `state/<id>/`, inserts path-free `<!-- llmyard:start/end -->` managed blocks into enabled provider entrypoints (`CLAUDE.md`, `AGENTS.md`), and sets `git config --local user.email` when an `email` resolves (with `--clear-email` or `--clear-cluster`, `git config` updates if an `email` still resolves, and leaves existing repo-local config untouched if none resolves). Validates that every rule in `--rule` / `--add-rule` exists under `<yard>/rules/<name>.md` and that `--wiki` points to an existing directory.
+Register or update a repository from its main checkout (refuses linked Git worktrees). Creates `state/<id>/`, inserts path-free `<!-- llmyard:start/end -->` managed blocks into enabled provider entrypoints (`CLAUDE.md`, `AGENTS.md`), and sets `git config --local user.email` when an `email` resolves. Validates that every rule exists under `<yard>/rules/<name>.md` and that `--wiki` points to an existing directory. `--rule` and `--rules` merge/dedup into existing rules when re-running `attach`.
 
 **Options:**
 - `--id <id>`: Custom project ID (default: directory basename)
-- `--cluster <name>` / `--clear-cluster`: Assign or clear cluster
-- `--rule <name>` *(repeatable)*: Replace project-level `rules`
-- `--add-rule <name>` *(repeatable)*: Add a project-level rule
-- `--rm-rule <name>` *(repeatable)*: Remove a project-level rule; errors if it is not in the current list
-- `--email <addr>` / `--clear-email`: Override or clear project `email`
-- `--wiki <path>` / `--clear-wiki`: Override or clear project `wiki`
-- `--clear-rules`: Remove all project-level rules
+- `--cluster <name>`: Assign cluster
+- `--rule <name>` *(repeatable)*: Add a project-level rule (merged with existing)
+- `--rules <a,b,...>`: Add comma-separated project-level rules (merged with existing)
+- `--email <addr>`: Override project `email`
+- `--wiki <path>`: Override project `wiki`
 
 ```bash
-llmyard attach /path/to/app --cluster studio --rule verification
-llmyard attach /path/to/app --add-rule evidence --rm-rule verification
-llmyard attach /path/to/app --clear-email --clear-cluster
+llmyard attach /path/to/app --cluster studio --rules verification,evidence
+```
+
+---
+
+### `llmyard project set <id|root-path>`
+Update properties of an already-attached project by registered `id` or exact canonical root `path` (a path inside a project is rejected). `--rule` and `--rules` merge/dedup into existing rules. Updates `git config --local user.email` when `--email` or `--cluster` is passed and an `email` resolves.
+
+**Options:**
+- `--cluster <name>`: Assign cluster
+- `--rule <name>` *(repeatable)*: Add a project-level rule (merged with existing)
+- `--rules <a,b,...>`: Add comma-separated project-level rules (merged with existing)
+- `--email <addr>`: Override project `email`
+- `--wiki <path>`: Override project `wiki`
+
+```bash
+llmyard project set app --rules evidence,verification --email me@example.com
+llmyard project set /path/to/app --cluster studio
+```
+
+---
+
+### `llmyard project rm <id|root-path>`
+Remove one or more properties from an already-attached project by registered `id` or exact canonical root `path`. Requires at least one property flag (otherwise errors and points to `llmyard detach`). When `--email` or `--cluster` is removed, `git config --local user.email` updates if an `email` still resolves from cluster/yard, and leaves existing repo-local config untouched if none resolves.
+
+**Options:**
+- `--cluster`: Remove cluster assignment
+- `--rule <name>` *(repeatable)*: Remove a project-level rule
+- `--rules [<a,b,...>]`: Remove specific comma-separated rules, or pass `--rules` with no value to remove all project-level rules
+- `--email`: Remove project `email` override
+- `--wiki`: Remove project `wiki` override
+
+```bash
+llmyard project rm app --rule verification --email
+llmyard project rm app --rules --cluster
 ```
 
 ---
@@ -171,7 +228,7 @@ llmyard list
 ---
 
 ### `llmyard doctor`
-Run mechanical health checks (they do not modify the repo or `yard.yaml`; the only write is a short-lived probe file in each `state_dir`) across `yard.yaml`, rule files, symlinks, committed managed blocks on `HEAD`, `state_dir` writability, orphaned branch handoffs, external state line budgets (see [Core Concepts](CONCEPTS.md#6-external-state--managed-block)), and host tools (`git`, `gitleaks`, `wt`, `llmtop`). Exits `1` when any `error` finding is reported. Unknown top-level keys and unknown providers in `yard.yaml` are reported as warnings: read commands (`resolve`, `resume`, `list`, `prune` dry-run, `doctor`) keep working, while writes (`attach`, `detach`, `cluster set/rm`, `prune --apply`) refuse until fixed. A missing `gitleaks` is reported with its consequence (resume redacts handoff/CONTEXT/OWNER).
+Run mechanical health checks (they do not modify the repo or `yard.yaml`; the only write is a short-lived probe file in each `state_dir`) across `yard.yaml`, rule files, symlinks, committed managed blocks on `HEAD`, `state_dir` writability, orphaned branch handoffs, external state line budgets (see [Core Concepts](CONCEPTS.md#6-external-state--managed-block)), and host tools (`git`, `gitleaks`, `wt`, `llmtop`). Exits `1` when any `error` finding is reported. Unknown top-level keys and unknown providers in `yard.yaml` are reported as warnings: read commands (`resolve`, `resume`, `list`, `prune` dry-run, `doctor`) keep working, while writes (`attach`, `detach`, `cluster create/set/rm/delete`, `project set/rm`, `prune --apply`) refuse until fixed. A missing `gitleaks` is reported with its consequence (resume redacts handoff/CONTEXT/OWNER).
 
 ```bash
 llmyard doctor
