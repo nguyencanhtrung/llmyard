@@ -9,7 +9,7 @@ export const DEFAULT_PROVIDERS = ["claude", "codex", "antigravity"] as const;
 export const MANAGED_BLOCK_START = "<!-- llmyard:start -->";
 export const MANAGED_BLOCK_END = "<!-- llmyard:end -->";
 export const MANAGED_BLOCK = `${MANAGED_BLOCK_START}
-Before work, run \`llmyard resume --path .\` (if missing, run \`git status\` and \`git log -5\` and report that \`llmyard\` is unavailable). Read its \`rule_files\` and update its \`handoff\` file after the plan is agreed, after each commit, after each user correction, and before risky or long steps. This repository's own instructions take precedence.
+Run \`llmyard resume --path .\` at session start, after context compaction, and after creating or switching a branch or worktree (if missing, run \`git status\` and \`git log -5\` and report that \`llmyard\` is unavailable). Obey its \`## Must\` lines, read the full \`rule_files\` before tasks they govern, and update its \`handoff\` file after the plan is agreed, after each commit, after each user correction, and before risky or long steps. This repository's own instructions take precedence.
 ${MANAGED_BLOCK_END}`;
 
 export const YARD_KEYS = new Set(["version", "providers", "email", "clusters", "projects"]);
@@ -140,6 +140,8 @@ export interface ResumeReport {
   writable: boolean;
   owner: string | null;
   context: string | null;
+  must: Array<{ file: string; lines: string[]; has_must: boolean; truncated: boolean }>;
+  gate: string | null;
   handoff: HandoffInfo;
   git: GitWorktreeState | null;
   sibling_worktrees: SiblingWorktreeSummary[];

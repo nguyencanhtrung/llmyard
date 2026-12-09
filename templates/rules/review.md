@@ -1,5 +1,8 @@
 # Code & Test Review Standards (Review-Only)
 
+## Must
+- Applies only when a code or test review is explicitly requested; ignore this file during implementation.
+
 Read this file during code and test review, not during implementation. Project-specific standards take precedence.
 
 ## External Effects & Test Doubles

@@ -1608,6 +1608,7 @@ export function cmdDoctor(yardDir: string, opts: { rawYard?: string } = {}): Doc
 
   const baseRule = join(resolvedYard, "rules", "base.md");
   const missingRulesReported = new Set<string>();
+  const mustChecked = new Set<string>();
   if (!existsSync(baseRule)) {
     missingRulesReported.add(baseRule);
     findings.push({
@@ -1728,6 +1729,18 @@ export function cmdDoctor(yardDir: string, opts: { rawYard?: string } = {}): Doc
     }
 
     for (const ruleFile of resolved.rule_files) {
+      if (existsSync(ruleFile) && !mustChecked.has(ruleFile)) {
+        mustChecked.add(ruleFile);
+        if (parseMust(readOptionalText(ruleFile) ?? "") === null) {
+          findings.push({
+            code: "rule_missing_must",
+            severity: "warning",
+            message: `Rule file ${ruleFile} has no ## Must section`,
+            target: ruleFile,
+            fix: `add a "## Must" section (1-3 "- " lines) to ${ruleFile}`,
+          });
+        }
+      }
       if (!existsSync(ruleFile) && !missingRulesReported.has(ruleFile)) {
         missingRulesReported.add(ruleFile);
         findings.push({
@@ -2159,6 +2172,49 @@ function applyFailClosedRedaction(
   };
 }
 
+/** Lines of the `## Must` section ("- " bullets), or null when the section is absent. */
+export function parseMust(text: string): string[] | null {
+  let inMust = false;
+  let found = false;
+  const lines: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (/^##\s+Must\s*$/i.test(line)) {
+      inMust = true;
+      found = true;
+    } else if (/^#{1,6}\s/.test(line)) {
+      inMust = false;
+    } else if (inMust && line.startsWith("- ")) {
+      lines.push(line.slice(2).trim());
+    }
+  }
+  return found ? lines : null;
+}
+
+const MUST_FILE_CAP = 3;
+const MUST_LINE_MAX = 160;
+const GATE_MESSAGE =
+  "handoff has no `issue:` line or `## AC` section (required before multi-file changes; see git-workflow)";
+
+function gatherMust(resolved: ResolveResult | null): ResumeReport["must"] {
+  if (!resolved) return [];
+  const missing = new Set(resolved.missing_rule_files);
+  return resolved.rule_files
+    .filter((f) => !missing.has(f))
+    .map((f) => {
+      const must = parseMust(readOptionalText(f) ?? "");
+      const lines = (must ?? [])
+        .slice(0, MUST_FILE_CAP)
+        .map((l) => l.replaceAll("<project-id>", resolved.id))
+        .map((l) => (l.length > MUST_LINE_MAX ? `${l.slice(0, MUST_LINE_MAX - 1)}…` : l));
+      return {
+        file: basename(f, ".md"),
+        lines,
+        has_must: must !== null,
+        truncated: (must?.length ?? 0) > MUST_FILE_CAP,
+      };
+    });
+}
+
 /** Gather (without modifying the repo or yard.yaml) project, branch handoff, Git worktree, and llmtop session state. */
 export function cmdResume(yardDir: string, opts: ResumeOptions): ResumeReport {
   const cwd = canonicalPath(opts.path ?? process.cwd());
@@ -2249,6 +2305,11 @@ export function cmdResume(yardDir: string, opts: ResumeOptions): ResumeReport {
 
   const llmtop = queryLlmtopTail(gitInfo?.toplevel ?? cwd);
 
+  const gate =
+    resolved && gitInfo?.isLinkedWorktree && !/^issue:|^##\s+AC\b/im.test(handoffContent ?? "")
+      ? GATE_MESSAGE
+      : null;
+
   const report: ResumeReport = {
     cwd,
     resolved,
@@ -2256,6 +2317,8 @@ export function cmdResume(yardDir: string, opts: ResumeOptions): ResumeReport {
     writable,
     owner,
     context,
+    must: gatherMust(resolved),
+    gate,
     handoff,
     git,
     sibling_worktrees: siblingWorktrees,
@@ -2333,6 +2396,8 @@ export function formatResumeMarkdown(report: ResumeReport, brief: boolean): stri
     out.push(`- resolve_error: ${report.resolve_error}`);
   }
 
+  if (report.gate) out.push(`- gate: ${report.gate}`);
+
   if (report.redaction.status !== "clean") {
     out.push(`- redaction: ${report.redaction.status} (${report.redaction.reason ?? "redacted"})`);
   }
@@ -2348,6 +2413,20 @@ export function formatResumeMarkdown(report: ResumeReport, brief: boolean): stri
       out.push(`- git_alerts: ${warnings.join(" | ")}`);
     }
   }
+
+  // Must digest: every printed bullet (including "no ## Must section" notes) counts toward the cap of 12.
+  const mustBullets: string[] = [];
+  for (const m of report.must) {
+    if (!m.has_must) mustBullets.push(`- ${m.file}: no ## Must section; read the file in full`);
+    else for (const line of m.lines) mustBullets.push(`- ${m.file}: ${line}`);
+  }
+  if (mustBullets.length > 0) {
+    out.push("## Must", ...mustBullets.slice(0, 12));
+    if (mustBullets.length > 12 || report.must.some((m) => m.truncated)) {
+      out.push("- (more Must lines omitted; read rule_files)");
+    }
+  }
+  const mustEnd = out.join("\n").split("\n").length;
 
   if (report.handoff.content) {
     out.push("## Branch Handoff");
@@ -2422,7 +2501,9 @@ export function formatResumeMarkdown(report: ResumeReport, brief: boolean): stri
 
   const lines = out.join("\n").split("\n");
   if (lines.length > maxLines) {
-    return `${lines.slice(0, maxLines - 1).join("\n")}\n... (truncated to ${maxLines} lines)`;
+    // The header and Must block (first mustEnd lines) are never cut.
+    const keep = Math.max(maxLines - 1, mustEnd);
+    return `${lines.slice(0, keep).join("\n")}\n... (truncated to ${maxLines} lines)`;
   }
   return lines.join("\n");
 }
