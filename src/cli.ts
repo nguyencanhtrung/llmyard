@@ -33,10 +33,10 @@ const HELP = `llmyard v${VERSION} — File-first, multi-project AI coding harnes
 
 Usage:
   llmyard init [dir]
-  llmyard cluster set <name> [options]
+  llmyard cluster set <name> [--create] [options]
   llmyard cluster rm <name>
   llmyard attach <path> [options]
-  llmyard detach <path|id>
+  llmyard detach <id|root-path> [--dry-run]
   llmyard resolve [<id> | --path <dir>]
   llmyard resume [--path <dir>] [--brief] [--diff] [--json]
   llmyard prune [<id> | --path <dir>] [--older-than <Nd>] [--apply]
@@ -44,21 +44,30 @@ Usage:
   llmyard doctor
 
 Output is human-readable text; add --json to any command for JSON.
+Each command rejects flags and extra arguments it does not use.
 
-Common options:
+Common options (all commands):
   --json                   Output JSON (machine-readable)
   --yard <dir>             Override Yard directory (env: LLMYARD_HOME)
-  --rule <name>            Replace rule list (repeatable)
-  --add-rule <name>        Add rule(s) (repeatable; combinable with --rm-rule)
-  --rm-rule <name>         Remove rule(s) (repeatable)
+
+Command-specific options:
+  --create                 Create the cluster if missing (cluster set)
+  --rule <name>            Replace rule list, repeatable (cluster set / attach)
+  --add-rule <name>        Add rule(s), repeatable (cluster set / attach)
+  --rm-rule <name>         Remove rule(s), repeatable; must be in the list (cluster set / attach)
   --email <addr>           Set Git user.email (cluster set / attach)
   --wiki <path>            Set wiki path (cluster set / attach)
   --clear-rules            Clear rules (cluster set / attach)
   --clear-email            Clear email (cluster set / attach)
   --clear-wiki             Clear wiki (cluster set / attach)
-  --id <id>                Project ID (attach / resolve / prune)
+  --id <id>                Project ID (attach)
   --cluster <name>         Assign cluster (attach)
   --clear-cluster          Clear cluster (attach)
+  --dry-run                Report what would change, touch nothing (detach)
+  --path <dir>             Directory to look up (resolve / resume / prune)
+  --brief, --diff          Shorter output / include diff hunks (resume)
+  --older-than <Nd>        Only handoffs older than N days (prune)
+  --apply                  Delete orphaned handoffs (prune)
 `;
 
 const CLI_OPTIONS = {
@@ -79,6 +88,8 @@ const CLI_OPTIONS = {
   diff: { type: "boolean" },
   json: { type: "boolean" },
   apply: { type: "boolean" },
+  create: { type: "boolean" },
+  "dry-run": { type: "boolean" },
   "older-than": { type: "string" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
@@ -141,22 +152,39 @@ function assertAllowedFlags(
   }
 }
 
-const CLUSTER_SET_ALLOWED = new Set([
-  "yard",
-  "rule",
-  "add-rule",
-  "rm-rule",
-  "email",
-  "wiki",
-  "clear-rules",
-  "clear-email",
-  "clear-wiki",
-  "json",
-  "help",
-  "version",
-]);
+const COMMON_FLAGS = ["yard", "json", "help", "version"];
+const RULE_FLAGS = ["rule", "add-rule", "rm-rule", "email", "wiki", "clear-rules", "clear-email", "clear-wiki"];
 
-const CLUSTER_RM_ALLOWED = new Set(["yard", "json", "help", "version"]);
+/** Allowed flags and max positional args (after the command) per command. */
+const COMMAND_SPECS: Record<string, { flags: string[]; maxArgs: number }> = {
+  init: { flags: [], maxArgs: 1 },
+  attach: { flags: [...RULE_FLAGS, "id", "cluster", "clear-cluster"], maxArgs: 1 },
+  detach: { flags: ["dry-run"], maxArgs: 1 },
+  resolve: { flags: ["path"], maxArgs: 1 },
+  resume: { flags: ["path", "brief", "diff"], maxArgs: 0 },
+  prune: { flags: ["path", "older-than", "apply"], maxArgs: 1 },
+  list: { flags: [], maxArgs: 0 },
+  doctor: { flags: [], maxArgs: 0 },
+};
+
+function assertCommandUsage(
+  cmd: string,
+  values: Record<string, unknown>,
+  positionals: string[],
+): void {
+  const spec = COMMAND_SPECS[cmd];
+  if (!spec) return;
+  assertAllowedFlags(values, new Set([...COMMON_FLAGS, ...spec.flags]), cmd);
+  if (positionals.length - 1 > spec.maxArgs) {
+    throw new Error(
+      `${cmd} accepts at most ${spec.maxArgs} argument${spec.maxArgs === 1 ? "" : "s"}`,
+    );
+  }
+}
+
+const CLUSTER_SET_ALLOWED = new Set([...COMMON_FLAGS, ...RULE_FLAGS, "create"]);
+
+const CLUSTER_RM_ALLOWED = new Set(COMMON_FLAGS);
 
 const wantsJson = (): boolean => process.argv.slice(2).includes("--json");
 
@@ -183,6 +211,10 @@ function main(): void {
   }
 
   assertNonEmptyOptionValues(values);
+  if (cmd === "attach" && values.path !== undefined) {
+    throw new Error("attach takes a positional <path>, not --path");
+  }
+  assertCommandUsage(cmd, values, positionals);
 
   if (cmd === "init") {
     const targetYard = resolveYardHome(positionals[1] ?? values.yard);
@@ -194,9 +226,6 @@ function main(): void {
 
   switch (cmd) {
     case "attach": {
-      if (values.path !== undefined) {
-        throw new Error("attach takes a positional <path>, not --path");
-      }
       const target = positionals[1];
       if (!target) {
         throw new Error("attach requires <path>");
@@ -227,6 +256,7 @@ function main(): void {
         if (!name) throw new Error("cluster set requires <name>");
         assertAllowedFlags(values, CLUSTER_SET_ALLOWED, "cluster set");
         const result = cmdClusterSet(yardDir, name, {
+          create: values.create,
           rules: values.rule,
           addRules: values["add-rule"],
           rmRules: values["rm-rule"],
@@ -250,11 +280,11 @@ function main(): void {
     case "detach": {
       const target = positionals[1];
       if (!target) throw new Error("detach requires <path|id>");
-      emit(cmdDetach(yardDir, target), formatDetach);
+      emit(cmdDetach(yardDir, target, { dryRun: values["dry-run"] }), formatDetach);
       return;
     }
     case "resolve": {
-      const id = values.id ?? positionals[1];
+      const id = positionals[1];
       if (id && values.path) {
         throw new Error("resolve accepts either <id> or --path <dir>, not both");
       }
@@ -275,7 +305,7 @@ function main(): void {
       return;
     }
     case "prune": {
-      const id = values.id ?? positionals[1];
+      const id = positionals[1];
       if (id && values.path) {
         throw new Error("prune accepts either <id> or --path <dir>, not both");
       }
@@ -310,7 +340,7 @@ try {
 } catch (err) {
   const message = err instanceof Error ? err.message : String(err);
   if (isResumeInvocation(process.argv.slice(2))) {
-    console.log(JSON.stringify({ error: message }));
+    console.log(wantsJson() ? JSON.stringify({ error: message }) : `# llmyard resume\n- error: ${message}`);
     process.exit(0);
   }
   console.error(wantsJson() ? JSON.stringify({ error: message }) : formatError(message));

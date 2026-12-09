@@ -75,11 +75,18 @@ export function upsertManagedBlock(filePath: string): "created" | "updated" | "u
   return "updated";
 }
 
-/** Remove only the managed block and its immediate surrounding separator, preserving symlinks and user formatting. */
-export function removeManagedBlock(filePath: string): boolean {
+interface BlockRemovalPlan {
+  targetPath: string;
+  isSymlink: boolean;
+  next: string;
+  /** True when nothing but the managed block was in the file. */
+  empty: boolean;
+}
+
+function planManagedBlockRemoval(filePath: string): BlockRemovalPlan | null {
   const isSymlink = lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
   const targetPath = resolveSymlinkTarget(filePath);
-  if (!existsSync(targetPath)) return false;
+  if (!existsSync(targetPath)) return null;
   const text = readFileSync(targetPath, "utf8");
 
   let blocks: Array<{ start: number; end: number }>;
@@ -88,7 +95,7 @@ export function removeManagedBlock(filePath: string): boolean {
   } catch {
     throw new Error(`Malformed managed block in ${filePath}: missing closing ${MANAGED_BLOCK_END}`);
   }
-  if (blocks.length === 0) return false;
+  if (blocks.length === 0) return null;
 
   let next = text;
   for (let i = blocks.length - 1; i >= 0; i--) {
@@ -112,15 +119,28 @@ export function removeManagedBlock(filePath: string): boolean {
     }
     next = `${next.slice(0, start)}${next.slice(end)}`;
   }
+  return { targetPath, isSymlink, next, empty: next.trim().length === 0 };
+}
 
-  if (next.trim().length === 0) {
-    if (isSymlink) {
-      atomicWriteFile(targetPath, "");
+/** Report what removeManagedBlock would do without touching the file. */
+export function previewManagedBlockRemoval(filePath: string): "none" | "edit" | "delete" {
+  const plan = planManagedBlockRemoval(filePath);
+  if (!plan) return "none";
+  return plan.empty && !plan.isSymlink ? "delete" : "edit";
+}
+
+/** Remove only the managed block and its immediate surrounding separator, preserving symlinks and user formatting. */
+export function removeManagedBlock(filePath: string): boolean {
+  const plan = planManagedBlockRemoval(filePath);
+  if (!plan) return false;
+  if (plan.empty) {
+    if (plan.isSymlink) {
+      atomicWriteFile(plan.targetPath, "");
     } else {
-      unlinkSync(targetPath);
+      unlinkSync(plan.targetPath);
     }
   } else {
-    atomicWriteFile(targetPath, next.endsWith("\n") ? next : `${next}\n`);
+    atomicWriteFile(plan.targetPath, plan.next.endsWith("\n") ? plan.next : `${plan.next}\n`);
   }
   return true;
 }

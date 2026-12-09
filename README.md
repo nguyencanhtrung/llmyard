@@ -20,7 +20,7 @@
 
 - **Multi-project Yard & domain clusters.** Route `rule_files`, `wiki`, and repo-local `user.email` from one central `yard.yaml` (`$LLMYARD_HOME`, default `~/.llmyard`).
 - **Scope-split external state.** Keep `OWNER.md`, project-wide `CONTEXT.md`, and per-branch `branches/<branch-key>.md` outside target repositories so repos stay clean.
-- **Crash, quota & compaction recovery (`llmyard resume`).** Always-exit-0 bounded packet (`~150` lines default, `~55` `--brief`) combining Yard state, bidirectional staleness (`+ahead/-behind` vs `HEAD`), read-only Git plumbing, lock/rebase detection, `llmtop` session tail, and fail-closed `gitleaks stdin --redact` redaction.
+- **Crash, quota & compaction recovery (`llmyard resume`).** Always-exit-0 bounded packet (`~150` lines default, `~55` `--brief`) combining Yard state, bidirectional staleness (`+ahead/-behind` vs `HEAD`), Git plumbing that never modifies the repo or `yard.yaml`, lock/rebase detection, `llmtop` session tail, and fail-closed `gitleaks stdin --redact` redaction.
 - **Parallel worktree & nested repo safety.** Collision-free branch keys (`detached-<basename>-<sha8>` for detached HEAD) isolate concurrent worktrees; nested clones and submodules emit `handoff: null` so they never clobber an outer project's handoff.
 - **Orphan cleanup & mechanical diagnostics (`prune` / `doctor`).** `llmyard prune` defaults to dry-run and fails closed when checkouts are unverifiable; `llmyard doctor` validates schema keys, symlink containment, committed managed blocks, `state_dir` writability, line budgets, and host tools.
 - **Guided cross-provider onboarding.** One-command `scripts/install.sh` checks Node.js/Git, installs `llmyard` (and optionally `llmtop`), initializes `~/.llmyard`, and idempotently configures `SessionStart` hooks and sandbox writable roots.
@@ -57,9 +57,10 @@ See [docs/COMMANDS.md](docs/COMMANDS.md) for the full command reference, flags, 
 
 ```bash
 llmyard init
-llmyard cluster set studio --rule git-workflow --rule evidence --email dev@example.com
+llmyard cluster set studio --create --rule git-workflow --rule evidence --email dev@example.com
 llmyard attach ../my-app --cluster studio --rule verification
 llmyard resume --path . [--brief] [--diff] [--json]
+llmyard detach my-app --dry-run   # preview what detach would edit or delete
 llmyard doctor
 llmyard list --json          # any command: --json for machine-readable output
 ```
@@ -70,7 +71,7 @@ Run `llmyard doctor` on a fresh machine to see which tools are installed and wha
 
 - **Required:** **Node.js `^22.18.0 || >=24.0.0`** and **`git`**.
 - **Recommended CLIs:**
-  - **`gitleaks`** — used for fail-closed redaction in `llmyard resume` and the secret-scan gate in starter `rules/base.md`.
+  - **`gitleaks`** — used for fail-closed redaction in `llmyard resume` and the secret-scan gate in starter `rules/base.md`. Without it, `resume` replaces the handoff, `CONTEXT.md` and `OWNER.md` text with a `[REDACTED: gitleaks unavailable]` placeholder.
   - **[`llmtop`](https://github.com/nguyencanhtrung/llmtop)** (`npm i -g llmtop`) — usage analytics and `llmtop sessions --cwd <path> --limit 1 --tail --json` for crash-recovery transcript tails.
   - **Worktrunk (`wt`)** — fast Git worktree creation, switching, and cleanup (`llmyard resolve --path .` works automatically inside any `wt` worktree).
 - **Optional agent skills:** `pr`, `retro`, `grill-me`, `asd-ste100`, and `llm-wiki`.
