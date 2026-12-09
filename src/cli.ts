@@ -27,7 +27,7 @@ import {
   formatResolve,
 } from "./format.js";
 
-const VERSION = "0.2.0";
+const VERSION = "0.2.1";
 
 const HELP = `llmyard v${VERSION} — File-first, multi-project AI coding harness
 
