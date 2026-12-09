@@ -8,8 +8,11 @@ import type {
   DoctorReport,
   ListReport,
   ProjectMutationResult,
+  ProjectMvResult,
   PruneReport,
   ResolveResult,
+  SyncReport,
+  YardMutationResult,
 } from "./types.js";
 import { resolveYardRelative } from "./yard.js";
 
@@ -196,6 +199,81 @@ export function formatProjectMutation(r: ProjectMutationResult): string {
   return [done(`Project ${id(r.id)} ${r.action}`), ...body].join("\n");
 }
 
+export function formatYardMutation(r: YardMutationResult): string {
+  const out = [
+    done(`Yard ${r.action}`),
+    ...tree([
+      [`${dim("email")}      ${none(r.email)}`],
+      [`${dim("providers")}  ${r.providers.join(", ")}`],
+    ]),
+  ];
+  if (r.providers_changed) {
+    out.push(`${dim("→ run")} ${st("bold", "llmyard sync")} ${dim("to update managed blocks across attached repos")}`);
+  }
+  return out.join("\n");
+}
+
+export function formatProjectMv(r: ProjectMvResult): string {
+  const label = r.old_id === r.id ? id(r.id) : `${id(r.old_id)} ${dim("→")} ${id(r.id)}`;
+  return [
+    done(`Project ${label} ${r.action}`),
+    ...tree([
+      [`${dim("path")}   ${path(r.path)}`],
+      [`${dim("state")}  ${path(r.state_dir)}${r.state_moved ? ` ${dim("(moved)")}` : ""}`],
+    ]),
+  ].join("\n");
+}
+
+const DRY_EP_LABELS: Record<string, string> = {
+  created: "would create",
+  updated: "would update",
+  edited: "would edit",
+  deleted: "would delete",
+  unchanged: "unchanged",
+};
+
+export function formatSync(r: SyncReport): string {
+  const dry = r.dry_run;
+  const syncedCount = r.projects.filter((p) => p.status === "synced").length;
+  const errCount = r.projects.filter((p) => p.status === "error").length;
+  const header = !r.ok
+    ? `${bad("✗")} ${dry ? "Sync preview" : "Sync"} completed with ${errCount} error${errCount === 1 ? "" : "s"}`
+    : dry
+      ? `${heading("▸", "cyan", "Sync", r.projects.length)} ${dim(`(${syncedCount} would change, dry-run)`)}`
+      : done(`Synced ${r.projects.length} project${r.projects.length === 1 ? "" : "s"} ${dim(`(${syncedCount} updated)`)}`);
+
+  if (r.projects.length === 0) return header;
+
+  const items = r.projects.map((p) => {
+    const statusBadge =
+      p.status === "error"
+        ? bad("error")
+        : p.status === "synced"
+          ? ok(dry ? "would sync" : "synced")
+          : dim("unchanged");
+    if (p.status === "error") {
+      return [`${id(p.id)}  ${statusBadge}  ${bad(p.error ?? "unknown error")}`];
+    }
+    const eps = Object.entries(p.entrypoints)
+      .map(([file, stLabel]) => `${file} ${dim(`(${dry ? (DRY_EP_LABELS[stLabel] ?? stLabel) : stLabel})`)}`)
+      .join(dim(", "));
+    const lines = [`${id(p.id)}  ${statusBadge}  ${path(p.path)}`];
+    if (eps) lines.push(`${dim("entrypoints")}  ${eps}`);
+    if (p.git_email !== "skipped") {
+      const emailLabel =
+        p.git_email === "updated"
+          ? dry
+            ? `would set ${p.resolved_email}`
+            : `updated → ${p.resolved_email}`
+          : dim(`unchanged (${p.resolved_email})`);
+      lines.push(`${dim("git email")}    ${emailLabel}`);
+    }
+    return lines;
+  });
+
+  return [header, ...tree(items)].join("\n");
+}
+
 export function formatAttach(r: ResolveResult & { entrypoints: Record<string, string> }): string {
   const eps = Object.entries(r.entrypoints).map(([file, status]) => `${file} ${dim(`(${status})`)}`);
   return [
@@ -209,19 +287,26 @@ export function formatDetach(r: {
   dry_run?: boolean;
   removed_blocks: string[];
   deleted_files?: string[];
-  state_preserved: string;
+  state_preserved: string | null;
+  state_archived?: string | null;
 }): string {
   const deleted = new Set(r.deleted_files ?? []);
   const dry = Boolean(r.dry_run);
   const files = r.removed_blocks.map(
     (f) => `${dim(deleted.has(f) ? (dry ? "would delete" : "deleted") : dry ? "would edit" : "edited")}  ${f}`,
   );
+  const stateLine =
+    r.state_preserved !== null
+      ? [`${dim("state kept")}  ${path(r.state_preserved)}`]
+      : r.state_archived
+        ? [`${dim(dry ? "would archive" : "state archived")}  ${path(r.state_archived)}`]
+        : [`${dim(dry ? "would archive" : "state archived")}  ${dim("(no state dir)")}`];
   return [
     done(`${dry ? "Would detach" : "Detached"} ${id(r.id)}${dry ? " " + dim("(dry-run, nothing changed)") : ""}`),
     ...tree([
       ...files.map((x) => [x]),
       [`${dim("git email")}  left unchanged`],
-      [`${dim("state kept")}  ${path(r.state_preserved)}`],
+      stateLine,
     ]),
   ].join("\n");
 }

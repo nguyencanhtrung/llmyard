@@ -57,12 +57,14 @@ See [docs/COMMANDS.md](docs/COMMANDS.md) for the full command reference, flags, 
 
 ```bash
 llmyard init
+llmyard yard set --email yard@example.com --providers claude,codex
 llmyard cluster create studio --rules git-workflow,evidence --email dev@example.com
 llmyard attach ../my-app --cluster studio --rule verification
 llmyard project set my-app --rule evidence
-llmyard project rm my-app --rule verification
+llmyard project mv my-app --id my-app-v2
+llmyard sync --dry-run
 llmyard resume --path . [--brief] [--diff] [--json]
-llmyard detach my-app --dry-run   # preview what detach would edit or delete
+llmyard detach my-app-v2 --dry-run --archive
 llmyard doctor
 llmyard list --json          # any command: --json for machine-readable output
 ```

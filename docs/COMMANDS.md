@@ -37,6 +37,36 @@ llmyard init ~/my-yard
 
 ---
 
+### `llmyard yard set`
+Update Yard-level `email` and/or `providers` in `yard.yaml`. Setting `--email` automatically syncs `git config --local user.email` on attached repos that inherit Yard email (no project or cluster email override). Adding `--provider` / `--providers` merges into the current effective provider list and prints a reminder to run `llmyard sync` to update managed blocks across attached repos.
+
+**Options:**
+- `--email <addr>`: Set Yard default `email`
+- `--provider <name>` *(repeatable)*: Add a provider (`claude`, `codex`, `antigravity`)
+- `--providers <a,b,...>`: Add comma-separated providers
+
+```bash
+llmyard yard set --email me@example.com
+llmyard yard set --providers claude,codex
+```
+
+---
+
+### `llmyard yard rm`
+Remove Yard-level `email` and/or specific `providers` from `yard.yaml`. Requires at least one flag. Refuses to remove the last remaining enabled provider.
+
+**Options:**
+- `--email`: Remove Yard default `email` (leaves existing repo-local git `user.email` untouched)
+- `--provider <name>` *(repeatable)*: Remove a provider from the effective list
+- `--providers <a,b,...>`: Remove comma-separated providers
+
+```bash
+llmyard yard rm --provider antigravity
+llmyard yard rm --email
+```
+
+---
+
 ### `llmyard cluster create <name>`
 Create a new domain cluster in `yard.yaml` (preserves comments). Fails if a cluster with that name already exists. Validates that every rule exists under `<yard>/rules/<name>.md` and that `--wiki` points to an existing directory.
 
@@ -144,16 +174,46 @@ llmyard project rm app --rules --cluster
 
 ---
 
-### `llmyard detach <id|root-path>`
-Remove managed blocks and the project's entry in `yard.yaml` while preserving `state/<id>/`. The argument must be a registered project id or a path that canonically equals a registered project's root; a path inside a project is rejected (`Path is inside project "<id>"; pass "<id>" or its root path`). The output lists each entrypoint file it edited (block removed, other content kept) or deleted (nothing else remained), and states that the repo-local git `user.email` was left unchanged (JSON: `removed_blocks`, `deleted_files`).
+### `llmyard project mv <id|root-path>`
+Rename a project's `id` (updating `yard.yaml` and moving `state/<old-id>/` to `state/<new-id>/`) and/or update its registered repository `path`. Refuses if `state/<new-id>/` already exists, if `--path` is a linked Git worktree, or if `--path` is already registered to another project. Updates `git config --local user.email` when `--path` changes and an email resolves.
 
 **Options:**
-- `--dry-run`: Report what would be edited or deleted; changes nothing (not even `yard.yaml`)
+- `--id <new-id>`: New project ID
+- `--path <new-path>`: New repository root path
+
+```bash
+llmyard project mv app --id my-app
+llmyard project mv my-app --path /new/location/my-app
+```
+
+---
+
+### `llmyard sync [<id> | --path <dir>]`
+Sync enabled/disabled provider managed blocks (`<!-- llmyard:start/end -->`) and `git config --local user.email` across all attached repositories (or one project by `<id>` or `--path <dir>`). Safely skips disabled entrypoints whose symlink target is shared with an enabled provider (e.g., `CLAUDE.md -> AGENTS.md`). Isolates errors per repo and exits `1` if any repo failed.
+
+**Options:**
+- `--path <dir>`: Target a single project by directory/worktree path
+- `--dry-run`: Preview changes without modifying any files or git config
+
+```bash
+llmyard sync --dry-run
+llmyard sync
+llmyard sync my-app
+```
+
+---
+
+### `llmyard detach <id|root-path>`
+Remove managed blocks and the project's entry in `yard.yaml` while preserving `state/<id>/` (or archiving it to `state/.archive/<id>-<timestamp>/` with `--archive`). The argument must be a registered project id or a path that canonically equals a registered project's root; a path inside a project is rejected (`Path is inside project "<id>"; pass "<id>" or its root path`). The output lists each entrypoint file it edited (block removed, other content kept) or deleted (nothing else remained), and states that the repo-local git `user.email` was left unchanged (JSON: `removed_blocks`, `deleted_files`, `state_preserved`, `state_archived`).
+
+**Options:**
+- `--dry-run`: Report what would be edited, deleted, or archived; changes nothing
+- `--archive`: Move `state/<id>/` into `state/.archive/<id>-<timestamp>/` instead of keeping it in `state/<id>/`
 
 ```bash
 llmyard detach my-app --dry-run
+llmyard detach my-app --archive
 llmyard detach /path/to/app
-llmyard detach my-app
 ```
 
 ---
@@ -228,7 +288,7 @@ llmyard list
 ---
 
 ### `llmyard doctor`
-Run mechanical health checks (they do not modify the repo or `yard.yaml`; the only write is a short-lived probe file in each `state_dir`) across `yard.yaml`, rule files, symlinks, committed managed blocks on `HEAD`, `state_dir` writability, orphaned branch handoffs, external state line budgets (see [Core Concepts](CONCEPTS.md#6-external-state--managed-block)), and host tools (`git`, `gitleaks`, `wt`, `llmtop`). Exits `1` when any `error` finding is reported. Unknown top-level keys and unknown providers in `yard.yaml` are reported as warnings: read commands (`resolve`, `resume`, `list`, `prune` dry-run, `doctor`) keep working, while writes (`attach`, `detach`, `cluster create/set/rm/delete`, `project set/rm`, `prune --apply`) refuse until fixed. A missing `gitleaks` is reported with its consequence (resume redacts handoff/CONTEXT/OWNER).
+Run mechanical health checks (they do not modify the repo or `yard.yaml`; the only write is a short-lived probe file in each `state_dir`) across `yard.yaml`, rule files, symlinks, committed managed blocks on `HEAD`, `state_dir` writability, orphaned branch handoffs, external state line budgets (see [Core Concepts](CONCEPTS.md#6-external-state--managed-block)), and host tools (`git`, `gitleaks`, `wt`, `llmtop`). Exits `1` when any `error` finding is reported. Unknown top-level keys and unknown providers in `yard.yaml` are reported as warnings: read commands (`resolve`, `resume`, `list`, `prune` dry-run, `doctor`) keep working, while writes (`yard set/rm`, `attach`, `detach`, `cluster create/set/rm/delete`, `project set/rm/mv`, `sync`, `prune --apply`) refuse until fixed. A missing `gitleaks` is reported with its consequence (resume redacts handoff/CONTEXT/OWNER).
 
 ```bash
 llmyard doctor

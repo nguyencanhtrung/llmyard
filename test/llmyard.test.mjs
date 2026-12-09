@@ -2103,7 +2103,7 @@ test("every command rejects flags and extra arguments it does not use", () => {
     assert.equal(err(["attach", repoDir, "extra"]), "attach accepts at most 1 argument");
     assert.equal(err(["list", "--brief"]), "list does not accept --brief");
     assert.equal(err(["detach", "app", "extra"]), "detach accepts at most 1 argument");
-    assert.equal(err(["project", "bogus"]), 'Unknown project subcommand: bogus. Expected "set" or "rm".');
+    assert.equal(err(["project", "bogus"]), 'Unknown project subcommand: bogus. Expected "set", "rm", or "mv".');
     assert.equal(err(["project", "set"]), "project set requires <id|root-path>");
     assert.equal(err(["project", "rm"]), "project rm requires <id|root-path>");
     assert.equal(err(["project", "set", "app", "extra"]), 'project set accepts only <id|root-path>, got extra argument "extra"');
@@ -2362,6 +2362,310 @@ test("CLI parser handles flag ordering, bare --rules before target, empty positi
     const ghostSet = runCli(["project", "set", "ghost", "--email", "ghost@example.com"], { LLMYARD_HOME: yardDir });
     assert.equal(ghostSet.status, 0, ghostSet.stderr);
     assert.equal(ghostSet.json.resolved_email, "ghost@example.com");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("yard set and rm configure yard email and providers safely without auto-editing repo files", () => {
+  const root = makeTempRoot("llmyard-yard-cli-");
+  try {
+    const yardDir = join(root, "yard");
+    const appInherit = join(root, "app-inherit");
+    const appCluster = join(root, "app-cluster");
+    const appOverride = join(root, "app-override");
+    initGitRepo(appInherit);
+    initGitRepo(appCluster);
+    initGitRepo(appOverride);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+
+    assert.equal(runCli(["cluster", "create", "studio", "--email", "cluster@example.com"], { LLMYARD_HOME: yardDir }).status, 0);
+    assert.equal(runCli(["attach", appInherit], { LLMYARD_HOME: yardDir }).status, 0);
+    assert.equal(runCli(["attach", appCluster, "--cluster", "studio"], { LLMYARD_HOME: yardDir }).status, 0);
+    assert.equal(runCli(["attach", appOverride, "--email", "own@example.com"], { LLMYARD_HOME: yardDir }).status, 0);
+
+    const gitEmail = (dir) =>
+      execFileSync("git", ["-C", dir, "config", "--local", "user.email"], { encoding: "utf8" }).trim();
+
+    // yard set --email syncs appInherit, leaves cluster and project overrides untouched.
+    const yEmail = runCli(["yard", "set", "--email", "yard@example.com"], { LLMYARD_HOME: yardDir });
+    assert.equal(yEmail.status, 0, yEmail.stderr);
+    assert.equal(yEmail.json.email, "yard@example.com");
+    assert.equal(gitEmail(appInherit), "yard@example.com");
+    assert.equal(gitEmail(appCluster), "cluster@example.com");
+    assert.equal(gitEmail(appOverride), "own@example.com");
+
+    // yard rm --email removes yard email and leaves existing repo-local git email untouched.
+    const yRmEmail = runCli(["yard", "rm", "--email"], { LLMYARD_HOME: yardDir });
+    assert.equal(yRmEmail.status, 0, yRmEmail.stderr);
+    assert.equal(yRmEmail.json.email, null);
+    assert.equal(gitEmail(appInherit), "yard@example.com");
+
+    // yard rm --provider removes providers (including when yard.yaml omits providers: and uses defaults).
+    const yRmProviders = runCli(["yard", "rm", "--providers", "codex,antigravity"], { LLMYARD_HOME: yardDir });
+    assert.equal(yRmProviders.status, 0, yRmProviders.stderr);
+    assert.deepEqual(yRmProviders.json.providers, ["claude"]);
+    assert.equal(yRmProviders.json.providers_changed, true);
+
+    // Refuses removing the last remaining provider.
+    const yRmLast = runCli(["yard", "rm", "--provider", "claude"], { LLMYARD_HOME: yardDir });
+    assert.equal(yRmLast.status, 1);
+    assert.match(yRmLast.json.error, /at least one provider must remain enabled/);
+
+    // yard set --provider merges and prints sync hint in text mode, without editing repo files itself.
+    assert.ok(existsSync(join(appInherit, "AGENTS.md")), "AGENTS.md untouched by yard rm until sync runs");
+    const yAddText = runCliRaw(["yard", "set", "--provider", "codex"], {
+      LLMYARD_HOME: yardDir,
+      FORCE_COLOR: "0",
+    });
+    assert.equal(yAddText.status, 0);
+    assert.match(yAddText.stdout, /providers {2}claude, codex/);
+    assert.match(yAddText.stdout, /llmyard sync/);
+
+    // Validation & parser edge cases on yard set/rm.
+    assert.match(runCli(["yard", "set", "--provider", "bogus"], { LLMYARD_HOME: yardDir }).json.error, /Unknown provider/);
+    assert.match(runCli(["yard", "rm"], { LLMYARD_HOME: yardDir }).json.error, /requires at least one property flag/);
+    assert.match(runCli(["yard", "rm", "--rules", "x"], { LLMYARD_HOME: yardDir }).json.error, /yard rm does not accept --rules/);
+    assert.equal(runCli(["yard", "rm", "--rules"], { LLMYARD_HOME: yardDir }).status, 1);
+    assert.match(runCli(["yard", "rm", "--providers"], { LLMYARD_HOME: yardDir }).json.error, /argument (missing|is ambiguous)/);
+    assert.match(runCli(["yard", "set", "extra"], { LLMYARD_HOME: yardDir }).json.error, /accepts no positional arguments/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("sync updates managed blocks and git emails, protects symlinks, isolates errors, and supports --dry-run", () => {
+  const root = makeTempRoot("llmyard-sync-");
+  try {
+    const yardDir = join(root, "yard");
+    const appOk = join(root, "app-ok");
+    const appSymlink = join(root, "app-symlink");
+    const appBad = join(root, "app-bad");
+    const outerGit = join(root, "outer-git");
+    const innerNonGit = join(outerGit, "inner-nongit");
+    initGitRepo(appOk);
+    initGitRepo(appSymlink);
+    initGitRepo(appBad);
+    mkdirSync(innerNonGit, { recursive: true });
+    assert.equal(runCli(["init", yardDir]).status, 0);
+
+    assert.equal(runCli(["attach", appOk], { LLMYARD_HOME: yardDir }).status, 0);
+    assert.equal(runCli(["attach", appSymlink], { LLMYARD_HOME: yardDir }).status, 0);
+    assert.equal(runCli(["attach", appBad], { LLMYARD_HOME: yardDir }).status, 0);
+    assert.equal(runCli(["attach", innerNonGit], { LLMYARD_HOME: yardDir }).status, 0);
+    // Simulate initializing an ancestor git repo after innerNonGit was already attached as non-Git.
+    initGitRepo(outerGit);
+
+    // Replace CLAUDE.md -> AGENTS.md symlink in appSymlink so targetKey is shared.
+    rmSync(join(appSymlink, "CLAUDE.md"));
+    symlinkSync("AGENTS.md", join(appSymlink, "CLAUDE.md"));
+
+    // Outdated managed block on appOk, malformed block on appBad, manual email edit in yard.yaml.
+    writeFileSync(join(appOk, "CLAUDE.md"), "<!-- llmyard:start -->\nOld text\n<!-- llmyard:end -->\n", "utf8");
+    writeFileSync(join(appBad, "CLAUDE.md"), "<!-- llmyard:start -->\nUnclosed\n", "utf8");
+    appendFileSync(join(yardDir, "yard.yaml"), "\nemail: sync@example.com\n", "utf8");
+
+    // Disable codex & antigravity -> AGENTS.md should be deleted on appOk, but PRESERVED on appSymlink (CLAUDE.md -> AGENTS.md).
+    assert.equal(runCli(["yard", "rm", "--providers", "codex,antigravity"], { LLMYARD_HOME: yardDir }).status, 0);
+
+    // Dry-run reports changes and errors without mutating files or git config.
+    const dry = runCli(["sync", "--dry-run"], { LLMYARD_HOME: yardDir });
+    assert.equal(dry.status, 1);
+    assert.equal(dry.json.dry_run, true);
+    assert.equal(dry.json.ok, false);
+    const dryOk = dry.json.projects.find((p) => p.id === "app-ok");
+    assert.equal(dryOk.entrypoints["CLAUDE.md"], "updated");
+    assert.equal(dryOk.entrypoints["AGENTS.md"], "deleted");
+    assert.equal(dryOk.git_email, "updated");
+    assert.ok(existsSync(join(appOk, "AGENTS.md")), "dry-run must not delete AGENTS.md");
+    assert.match(readFileSync(join(appOk, "CLAUDE.md"), "utf8"), /Old text/);
+    const dryText = runCliRaw(["sync", "--dry-run"], { LLMYARD_HOME: yardDir, FORCE_COLOR: "0" }).stdout;
+    assert.match(dryText, /CLAUDE\.md \(would update\)/);
+    assert.match(dryText, /AGENTS\.md \(would delete\)/);
+    assert.doesNotMatch(dryText, /would (creat|updat|delet)\b/);
+
+    // sync "" and sync "" --path <dir> fail cleanly instead of syncing all projects.
+    assert.match(runCli(["sync", ""], { LLMYARD_HOME: yardDir }).json.error, /cannot be empty/);
+    assert.match(runCli(["sync", "", "--path", appOk], { LLMYARD_HOME: yardDir }).json.error, /cannot be empty/);
+
+    // Real sync: isolates appBad error, updates appOk, preserves appSymlink's AGENTS.md, and does NOT touch outerGit's email.
+    const outerEmailBefore = execFileSync("git", ["-C", outerGit, "config", "--local", "user.email"], {
+      encoding: "utf8",
+    }).trim();
+    const res = runCli(["sync"], { LLMYARD_HOME: yardDir });
+    assert.equal(res.status, 1);
+    assert.equal(res.json.ok, false);
+
+    const pOk = res.json.projects.find((p) => p.id === "app-ok");
+    assert.equal(pOk.status, "synced");
+    assert.equal(pOk.entrypoints["CLAUDE.md"], "updated");
+    assert.equal(pOk.entrypoints["AGENTS.md"], "deleted");
+    assert.equal(pOk.git_email, "updated");
+    assert.ok(!existsSync(join(appOk, "AGENTS.md")));
+    assert.doesNotMatch(readFileSync(join(appOk, "CLAUDE.md"), "utf8"), /Old text/);
+    assert.equal(
+      execFileSync("git", ["-C", appOk, "config", "--local", "user.email"], { encoding: "utf8" }).trim(),
+      "sync@example.com",
+    );
+
+    const pSym = res.json.projects.find((p) => p.id === "app-symlink");
+    assert.equal(pSym.status, "synced");
+    assert.equal(pSym.entrypoints["AGENTS.md"], undefined, "shared symlink target must not be deleted");
+    assert.ok(existsSync(join(appSymlink, "AGENTS.md")));
+
+    const pBad = res.json.projects.find((p) => p.id === "app-bad");
+    assert.equal(pBad.status, "error");
+    assert.match(pBad.error, /malformed/);
+
+    const pInner = res.json.projects.find((p) => p.id === "inner-nongit");
+    assert.equal(pInner.git_email, "skipped");
+    assert.equal(
+      execFileSync("git", ["-C", outerGit, "config", "--local", "user.email"], { encoding: "utf8" }).trim(),
+      outerEmailBefore,
+    );
+
+    // Single-target sync by id and --path succeeds cleanly on healthy repo.
+    assert.equal(runCli(["sync", "app-ok"], { LLMYARD_HOME: yardDir }).status, 0);
+    assert.equal(runCli(["sync", "--path", appOk], { LLMYARD_HOME: yardDir }).json.projects[0].status, "unchanged");
+
+    // Disabled-provider symlink pointing outside repo root is ignored (dot-repo invariant), and undefined cluster is isolated.
+    const outsideAgents = join(root, "outside-agents.md");
+    writeFileSync(outsideAgents, "# Outside\n", "utf8");
+    const dotRepo = join(root, "dot-repo");
+    initGitRepo(dotRepo);
+    assert.equal(runCli(["attach", dotRepo], { LLMYARD_HOME: yardDir }).status, 0);
+    symlinkSync(outsideAgents, join(dotRepo, "AGENTS.md"));
+    const syncDot = runCli(["sync", "dot-repo"], { LLMYARD_HOME: yardDir });
+    assert.equal(syncDot.status, 0, syncDot.stderr);
+    assert.equal(readFileSync(outsideAgents, "utf8"), "# Outside\n");
+
+    const typoProj = join(root, "typo-proj");
+    initGitRepo(typoProj);
+    assert.equal(runCli(["attach", typoProj], { LLMYARD_HOME: yardDir }).status, 0);
+    execFileSync("git", ["-C", typoProj, "config", "--local", "user.email", "keep-me@example.com"]);
+    const yardYamlPath = join(yardDir, "yard.yaml");
+    writeFileSync(
+      yardYamlPath,
+      readFileSync(yardYamlPath, "utf8").replace("id: typo-proj", "id: typo-proj\n    cluster: missing-cluster"),
+      "utf8",
+    );
+    const syncAllWithTypo = runCli(["sync"], { LLMYARD_HOME: yardDir });
+    assert.equal(syncAllWithTypo.status, 1);
+    const pTypo = syncAllWithTypo.json.projects.find((p) => p.id === "typo-proj");
+    assert.equal(pTypo.status, "error");
+    assert.match(pTypo.error, /undefined cluster "missing-cluster"/);
+    assert.equal(
+      execFileSync("git", ["-C", typoProj, "config", "--local", "user.email"], { encoding: "utf8" }).trim(),
+      "keep-me@example.com",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("project mv renames id and moves path atomically with collision and worktree guards", () => {
+  const root = makeTempRoot("llmyard-project-mv-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoA = join(root, "repo-a");
+    const repoB = join(root, "repo-b");
+    const repoMoved = join(root, "repo-a-moved");
+    const wtDir = join(root, "wt-a");
+    initGitRepo(repoA);
+    initGitRepo(repoB);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    assert.equal(runCli(["cluster", "create", "studio", "--email", "studio@example.com"], { LLMYARD_HOME: yardDir }).status, 0);
+    assert.equal(runCli(["attach", repoA, "--cluster", "studio"], { LLMYARD_HOME: yardDir }).status, 0);
+    assert.equal(runCli(["attach", repoB], { LLMYARD_HOME: yardDir }).status, 0);
+    writeFileSync(join(yardDir, "state", "repo-a", "CONTEXT.md"), "# Snapshot\n", "utf8");
+
+    // Validation errors: no flags, collision with existing project id, collision with existing state dir, linked worktree, duplicate path.
+    assert.match(runCli(["project", "mv", "repo-a"], { LLMYARD_HOME: yardDir }).json.error, /requires --id/);
+    assert.match(runCli(["project", "mv", "repo-a", "--id", "repo-b"], { LLMYARD_HOME: yardDir }).json.error, /already registered/);
+    mkdirSync(join(yardDir, "state", "occupied"), { recursive: true });
+    assert.match(runCli(["project", "mv", "repo-a", "--id", "occupied"], { LLMYARD_HOME: yardDir }).json.error, /state directory already exists/);
+    assert.match(runCli(["project", "mv", "repo-a", "--path", repoB], { LLMYARD_HOME: yardDir }).json.error, /already registered as "repo-b"/);
+
+    execFileSync("git", ["-C", repoA, "worktree", "add", "-b", "feat/x", wtDir], { stdio: "ignore" });
+    assert.match(runCli(["project", "mv", "repo-a", "--path", wtDir], { LLMYARD_HOME: yardDir }).json.error, /linked Git worktree/);
+    execFileSync("git", ["-C", repoA, "worktree", "remove", wtDir], { stdio: "ignore" });
+
+    // Rename id + move path on disk (with stale git user.email updated to cluster email).
+    execFileSync("mv", [repoA, repoMoved]);
+    execFileSync("git", ["-C", repoMoved, "config", "--local", "user.email", "stale@example.com"]);
+    const mv = runCli(["project", "mv", "repo-a", "--id", "renamed-a", "--path", repoMoved], { LLMYARD_HOME: yardDir });
+    assert.equal(mv.status, 0, mv.stderr);
+    assert.equal(mv.json.action, "updated");
+    assert.equal(mv.json.old_id, "repo-a");
+    assert.equal(mv.json.id, "renamed-a");
+    assert.equal(mv.json.state_moved, true);
+    assert.ok(!existsSync(join(yardDir, "state", "repo-a")));
+    assert.ok(existsSync(join(yardDir, "state", "renamed-a", "CONTEXT.md")));
+    assert.equal(
+      execFileSync("git", ["-C", repoMoved, "config", "--local", "user.email"], { encoding: "utf8" }).trim(),
+      "studio@example.com",
+    );
+
+    // Unchanged project mv reports unchanged.
+    const mvSame = runCli(["project", "mv", "renamed-a", "--id", "renamed-a"], { LLMYARD_HOME: yardDir });
+    assert.equal(mvSame.status, 0);
+    assert.equal(mvSame.json.action, "unchanged");
+
+    // Parser edge case: `project --id rm mv renamed-a` works when renaming to "rm".
+    const mvToRm = runCli(["project", "--id", "rm", "mv", "renamed-a"], { LLMYARD_HOME: yardDir });
+    assert.equal(mvToRm.status, 0, mvToRm.stderr);
+    assert.equal(mvToRm.json.id, "rm");
+    assert.equal(runCli(["doctor"], { LLMYARD_HOME: yardDir }).json.ok, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("detach --archive moves state/<id>/ to state/.archive/ with collision safety and dry-run", () => {
+  const root = makeTempRoot("llmyard-detach-archive-");
+  try {
+    const yardDir = join(root, "yard");
+    const repoDir = join(root, "app");
+    initGitRepo(repoDir);
+    assert.equal(runCli(["init", yardDir]).status, 0);
+    assert.equal(runCli(["attach", repoDir], { LLMYARD_HOME: yardDir }).status, 0);
+    writeFileSync(join(yardDir, "state", "app", "CONTEXT.md"), "# Keep\n", "utf8");
+
+    // Dry-run does not create .archive/ or move state.
+    const dry = runCli(["detach", "app", "--dry-run", "--archive"], { LLMYARD_HOME: yardDir });
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.equal(dry.json.state_preserved, null);
+    assert.match(dry.json.state_archived, /state\/\.archive\/app-\d{8}T\d{6}Z$/);
+    assert.ok(!existsSync(join(yardDir, "state", ".archive")));
+    assert.ok(existsSync(join(yardDir, "state", "app", "CONTEXT.md")));
+
+    const dryText = runCliRaw(["detach", "app", "--dry-run", "--archive"], { LLMYARD_HOME: yardDir, FORCE_COLOR: "0" }).stdout;
+    assert.match(dryText, /would archive/);
+
+    // Real detach --archive moves state/<id>/ to .archive.
+    const arch1 = runCli(["detach", "app", "--archive"], { LLMYARD_HOME: yardDir });
+    assert.equal(arch1.status, 0, arch1.stderr);
+    assert.equal(arch1.json.state_preserved, null);
+    assert.ok(existsSync(join(arch1.json.state_archived, "CONTEXT.md")));
+    assert.ok(!existsSync(join(yardDir, "state", "app")));
+
+    // Re-attach and detach --archive again within same second -> disambiguates with -2 (or new timestamp).
+    assert.equal(runCli(["attach", repoDir], { LLMYARD_HOME: yardDir }).status, 0);
+    const arch2 = runCli(["detach", "app", "--archive"], { LLMYARD_HOME: yardDir });
+    assert.equal(arch2.status, 0, arch2.stderr);
+    assert.notEqual(arch2.json.state_archived, arch1.json.state_archived);
+    assert.ok(existsSync(arch2.json.state_archived));
+
+    // Detach --archive when state/<id>/ is already missing -> state_archived: null.
+    assert.equal(runCli(["attach", repoDir], { LLMYARD_HOME: yardDir }).status, 0);
+    rmSync(join(yardDir, "state", "app"), { recursive: true, force: true });
+    const archMissing = runCli(["detach", "app", "--archive"], { LLMYARD_HOME: yardDir });
+    assert.equal(archMissing.status, 0, archMissing.stderr);
+    assert.equal(archMissing.json.state_archived, null);
+
+    // doctor and prune remain clean with state/.archive/ present.
+    assert.equal(runCli(["doctor"], { LLMYARD_HOME: yardDir }).json.ok, true);
+    assert.equal(runCli(["prune"], { LLMYARD_HOME: yardDir }).status, 0);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
