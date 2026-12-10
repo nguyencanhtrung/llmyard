@@ -104,7 +104,7 @@ All CLI commands (`init`, `yard set/rm`, `cluster create/set/rm/delete`, `attach
 The CLI does not parse or enforce these files; agents and skills manage them by convention:
 
 - Optional state files: `JOURNAL.md` (append-only), `memory/*.md`, `specs/`
-- `rules/review.md` (review-only standards; omitted from `rules:` so it is not auto-loaded during implementation)
+- Task-triggered rules (`rules/review.md`, `rules/release.md`): attached via `rules:` with a 1-line trigger in `## Must` and read in full only when their task applies
 - Optional `steering/` and `templates/` directories referenced by rules on demand
 
 ## 8. Tech Stack & Distribution
