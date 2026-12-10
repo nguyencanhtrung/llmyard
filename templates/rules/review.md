@@ -1,7 +1,7 @@
 # Code & Test Review Standards (Review-Only)
 
 ## Must
-- Applies only when a code or test review is explicitly requested; ignore this file during implementation.
+- When doing a code or test review: read this file in full first; ignore it during implementation.
 
 Read this file during code and test review, not during implementation. Project-specific standards take precedence.
 

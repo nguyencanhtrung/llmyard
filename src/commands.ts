@@ -2414,15 +2414,15 @@ export function formatResumeMarkdown(report: ResumeReport, brief: boolean): stri
     }
   }
 
-  // Must digest: every printed bullet (including "no ## Must section" notes) counts toward the cap of 12.
+  // Must digest: no total cap (bounded by 3 lines x rule_files chosen in yard.yaml).
   const mustBullets: string[] = [];
   for (const m of report.must) {
     if (!m.has_must) mustBullets.push(`- ${m.file}: no ## Must section; read the file in full`);
     else for (const line of m.lines) mustBullets.push(`- ${m.file}: ${line}`);
   }
   if (mustBullets.length > 0) {
-    out.push("## Must", ...mustBullets.slice(0, 12));
-    if (mustBullets.length > 12 || report.must.some((m) => m.truncated)) {
+    out.push("## Must", ...mustBullets);
+    if (report.must.some((m) => m.truncated)) {
       out.push("- (more Must lines omitted; read rule_files)");
     }
   }
@@ -2503,7 +2503,8 @@ export function formatResumeMarkdown(report: ResumeReport, brief: boolean): stri
   if (lines.length > maxLines) {
     // The header and Must block (first mustEnd lines) are never cut.
     const keep = Math.max(maxLines - 1, mustEnd);
-    return `${lines.slice(0, keep).join("\n")}\n... (truncated to ${maxLines} lines)`;
+    if (keep >= lines.length) return lines.join("\n");
+    return `${lines.slice(0, keep).join("\n")}\n... (truncated to ${keep + 1} lines)`;
   }
   return lines.join("\n");
 }

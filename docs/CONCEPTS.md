@@ -48,7 +48,7 @@ rule_files = dedupe([base.md] + cluster.rules + project.rules)
 - **Precedence (highest to lowest):**
   `current user instruction > repo instructions (CLAUDE.md / AGENTS.md) > project rules > cluster rules > base.md`
 
-**Keep `rules:` lean:** only attach rules needed on *every* task. On-demand rules (for example, `review.md` used only during code review) should remain in `<yard>/rules/` and be loaded explicitly when needed instead of being added to `rules:`.
+**Always-on vs task-triggered rules:** attach every rule a repo may need in `rules:` so `rule_files` and `## Must` guarantee discovery. Keep always-on rules to 1–3 `## Must` lines that apply on every task; give task-triggered rules (such as `review` and `release`) a single trigger line (`When <task>: read this file in full first; …`) so they add minimal overhead until their task begins.
 
 ### The `## Must` section
 
@@ -56,7 +56,7 @@ Each rule file can define a `## Must` section (`^##\s+Must\s*$`, case-insensitiv
 
 - Author 1–3 `- ` bullets per file, each `<= 160` characters, in normative wording; use the body below for elaboration.
 - Any `<project-id>` placeholder in a Must line is replaced with the resolved project id by `llmyard resume`.
-- `llmyard resume` (both normal and `--brief`) always prints the `## Must` digest before `## Branch Handoff` and never drops it under output line caps. The digest shows at most 3 lines per file and 12 in total (see [CLI Reference](COMMANDS.md)), so keep `## Must` to what must be obeyed on every task.
+- `llmyard resume` (both normal and `--brief`) always prints the `## Must` digest before `## Branch Handoff` and never drops it under output line caps. The digest shows at most 3 lines per file (see [CLI Reference](COMMANDS.md)), so keep always-on `## Must` lines to what must be obeyed on every task.
 
 ### Managing rules via CLI
 

@@ -103,7 +103,7 @@ test("init, attach, resolve (id, path, worktree), list, doctor, and detach by pa
 
     const init1 = runCli(["init", yardDir]);
     assert.equal(init1.status, 0);
-    for (const ruleName of ["base.md", "git-workflow.md", "evidence.md", "verification.md", "review.md"]) {
+    for (const ruleName of ["base.md", "git-workflow.md", "evidence.md", "verification.md", "review.md", "release.md"]) {
       assert.ok(existsSync(join(yardDir, "rules", ruleName)), `missing starter rule ${ruleName}`);
     }
 
@@ -2923,7 +2923,7 @@ test("resume prints Must digest and gate; doctor warns rule_missing_must; manage
     assert.ok(lines.includes("- base: three"));
     assert.ok(!main.stdout.includes("four dropped") && !main.stdout.includes("not must"));
     assert.ok(lines.includes("- plain: no ## Must section; read the file in full"));
-    // base has 4 Must lines (cut to 3) although the total (6) is <= 12: the marker still prints.
+    // base has 4 Must lines (cut to 3): the marker still prints.
     assert.ok(lines.includes("- (more Must lines omitted; read rule_files)"));
     assert.ok(!main.stdout.includes("- gate:"));
     const mainJson = runCli(["resume", "--path", repoDir, "--json"], env).json;
@@ -2933,12 +2933,12 @@ test("resume prints Must digest and gate; doctor warns rule_missing_must; manage
       [["base", true, 3, true], ["alpha", true, 3, false], ["plain", false, 0, false]],
     );
 
-    // Cap at 12 total bullets (no-section notes count) with omission marker.
+    // No total cap across files (base 3 + alpha 3 + plain 1 + b1..b3 9 = 16); marker still prints because base was truncated.
     for (const n of ["b1", "b2", "b3"]) writeFileSync(join(yardDir, "rules", `${n}.md`), `## Must\n- ${n}a\n- ${n}b\n- ${n}c\n`);
     assert.equal(runCli(["project", "set", "app", "--rules", "alpha,b1,b2,b3"], env).status, 0);
-    const capped = runCli(["resume", "--path", repoDir, "--brief"], env).stdout.split("\n");
-    assert.equal(capped.filter((l) => /^- (base|alpha|plain|b\d): /.test(l)).length, 12);
-    assert.ok(capped.includes("- (more Must lines omitted; read rule_files)"));
+    const allMust = runCli(["resume", "--path", repoDir, "--brief"], env).stdout.split("\n");
+    assert.equal(allMust.filter((l) => /^- (base|alpha|plain|b\d): /.test(l)).length, 16);
+    assert.ok(allMust.includes("- (more Must lines omitted; read rule_files)"));
 
     // Gate in a linked worktree.
     execFileSync("git", ["worktree", "add", "-b", "feat/x", wtDir, "main"], { cwd: repoDir, stdio: "ignore" });
@@ -2976,22 +2976,19 @@ test("resume prints Must digest and gate; doctor warns rule_missing_must; manage
   }
 });
 
-test("shipped rule templates have a valid ## Must section within the digest budget", () => {
+test("shipped rule templates have a valid ## Must section within per-file limits", () => {
   const dir = resolve("templates/rules");
-  let total = 0;
   const names = readdirSync(dir).filter((f) => f.endsWith(".md"));
-  assert.ok(names.length >= 5);
+  assert.ok(names.length >= 6);
   for (const name of names) {
     const must = parseMust(readFileSync(join(dir, name), "utf8"));
     assert.ok(must, `${name}: missing ## Must`);
     assert.ok(must.length >= 1 && must.length <= 3, `${name}: ${must.length} Must lines`);
     for (const l of must) assert.ok(l.length <= 160, `${name}: ${l.length} chars: ${l}`);
-    total += must.length;
   }
-  assert.ok(total <= 12, `all templates together carry ${total} Must lines (cap 12)`);
 });
 
-test("resume Must block counts no-section notes toward the cap and is omitted when empty", () => {
+test("resume Must block prints all bullets without a total cap, truncates per file, and is omitted when empty", () => {
   const root = makeTempRoot("llmyard-must2-");
   try {
     const yardDir = join(root, "yard");
@@ -3006,10 +3003,10 @@ test("resume Must block counts no-section notes toward the cap and is omitted wh
     for (const n of plain) writeFileSync(join(yardDir, "rules", `${n}.md`), "# Plain\n");
     assert.equal(runCli(["attach", repoDir, "--rules", plain.join(",")], env).status, 0);
     const out = runCli(["resume", "--path", repoDir], env).stdout.split("\n");
-    // 3 Must lines + 10 no-section notes = 13 > 12: the notes count toward the cap.
-    assert.equal(out.filter((l) => /^- (base|p\d): /.test(l)).length, 12);
-    assert.ok(out.includes("- (more Must lines omitted; read rule_files)"));
-    // A 6-line file with total <= 12: cut to 3, marker printed, truncated: true.
+    // 3 Must lines + 10 no-section notes = 13: all 13 print with no omission marker when no file exceeds 3 lines.
+    assert.equal(out.filter((l) => /^- (base|p\d): /.test(l)).length, 13);
+    assert.ok(!out.includes("- (more Must lines omitted; read rule_files)"));
+    // A 6-line file: cut to 3, marker printed, truncated: true.
     writeFileSync(join(yardDir, "rules", "base.md"), "# Base\n## Must\n- 1\n- 2\n- 3\n- 4\n- 5\n- 6\n");
     assert.equal(runCli(["project", "set", "app", "--rules", "p0"], env).status, 0);
     const six = runCli(["resume", "--path", repoDir, "--json"], env).json;
