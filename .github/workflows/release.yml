@@ -20,7 +20,6 @@ jobs:
           node-version: "24"
 
       - name: Verify tag matches package.json version
-        if: github.ref_type == 'tag'
         run: |
           pkg_version=$(node -p "JSON.parse(require('fs').readFileSync('package.json', 'utf8')).version")
           if [ "${{ github.ref_name }}" != "v${pkg_version}" ]; then

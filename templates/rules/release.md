@@ -18,11 +18,12 @@ Default procedure for every repository. Repo release docs (`RELEASING.md`, `CONT
 
 ## 3. Publish
 - Tag the release commit (`git tag -a <tag> -m <tag>`), push the commit, then the tag; base.md commit and push gates apply.
-- CI publisher: watch the tag pipeline to success (`gh run watch <run-id> --exit-status` / `glab ci status --live -b <tag>`); never also publish manually.
+- CI publisher: watch the tag pipeline to success (`gh run watch <run-id> --exit-status` / `glab ci status --live -b <tag>`); never also publish manually; if a pipeline fails from a transient error, rerun failed jobs first (`gh run rerun <run-id> --failed`) before fixing forward.
 - Manual publisher: publish from the clean tagged tree with the channel tool, dry run first when supported (`npm publish --dry-run`, `uv publish --dry-run`, `cargo publish --dry-run`).
 - GitHub/GitLab: unless a CI release job already creates it, create the release from the pushed tag with user-facing notes since the previous tag, written to a file outside the checkout (`gh release create <tag> --verify-tag -F <file>` / `glab release create <tag> -F <file>`); attach built binaries.
 
 ## 4. Verify
+- Confirm the host release exists for `<tag>` (`gh release view <tag>` / `glab release view <tag>`) unless the channel is tag-only.
 - Confirm the exact version is live: `npm view <pkg>@<version> version`, `pip index versions <pkg>`, `cargo info <crate>@<version>`, `docker manifest inspect <image>:<tag>`, the release asset download, or `git ls-remote --tags origin <tag>` for tag-only.
 - Record version, tag, commit, and verification results in `handoff`.
 
