@@ -3,7 +3,7 @@
 ## Must
 - Before creating a branch or worktree for multi-file changes, link an issue or record `issue:` and `## AC` in the branch handoff.
 - Worktrees only at `~/worktrees/<project-id>/<branch-with-slashes-as-dashes>`; `wt` default path fails (set `worktree-path` or use `git worktree add`).
-- The PR/MR links the issue with AC evidence; merge only when every AC is checked.
+- The PR/MR links the issue with AC evidence; merge only when every AC is checked, then complete Post-Merge Cleanup (worktree, local, remote, prune).
 
 ## Issue-First & Acceptance Criteria
 - For changes beyond one file or one obvious fix, reference an existing issue (create one only with user authorization) before creating a branch or worktree; record `issue:` and/or verifiable `## AC` (`asd-ste100` style when available) in the branch handoff, not in `state_dir/CONTEXT.md`. Promote durable facts to `CONTEXT.md` on merge.
@@ -18,11 +18,14 @@
 - Author PR/MR descriptions with the `/pr` skill when installed, linking the issue and summarizing verified AC evidence.
 
 ## Post-Merge Cleanup (after authorized merge into `<default>`)
-Run from the **primary checkout** only after confirming the merge is on `<default>` (and `origin/<default>` when a remote exists) and linked worktrees are clean:
-1. Remove linked worktree(s): `wt -C <main> remove <branch>` or `git -C <main> worktree remove <path>` (never `--force` on dirty worktrees), then `git -C <main> worktree prune`.
-2. Delete local branch: `git -C <main> branch -d <branch>` (use `-D` only after confirming a squash/rebase merge on the remote).
-3. Delete remote branch only with explicit authorization (if pushed and not auto-deleted): `git -C <main> push origin --delete <branch>` and `git -C <main> fetch origin --prune`.
-4. Promote durable facts from the branch handoff into `state_dir/CONTEXT.md`, remove the merged branch handoff (or run `llmyard prune --apply`), and fast-forward primary checkout (when clean on `<default>`): `git -C <main> pull --ff-only`.
+Authorization to merge into `<default>` (PR/MR or local) counts as the explicit authorization `base` requires to delete the merged branch locally and on `origin` (unless asked to keep it; delete-only push needs no gitleaks scan). Do not rely on `gh pr merge --delete-branch` while a linked worktree holds the branch (it aborts before deleting the remote branch); `glab mr merge --remove-source-branch` deletes server-side. From the **primary checkout** on clean `<default>`, check **all preconditions before step 1** (if any precondition or step fails, stop and report — never skip cleanup silently):
+- If a remote exists: run `git -C <main> fetch origin --prune` and confirm `<branch>`'s exact tip SHA is merged via `gh pr view <n> --json state,headRefOid` (`MERGED`), `glab mr view <n> -F json` (`merged`, `sha`), `git -C <main> merge-base --is-ancestor <branch> origin/<default>`, or `git -C <main> diff --quiet <branch> origin/<default>` (local squash); both `git -C <main> rev-parse <branch>` and `git -C <main> ls-remote --heads origin <branch>` (if listed) must match that SHA. If no remote exists, confirm via local `<default>` (or `git -C <main> diff --quiet <branch> <default>`).
+- Linked worktree(s) for `<branch>` must be clean.
+1. If `origin/<branch>` is still listed: run `git -C <main> push --force-with-lease=<branch>:<sha> origin --delete <branch>`, then `git -C <main> fetch origin --prune` and `git -C <main> pull --ff-only`. (Without remote deletion needed, still run `pull --ff-only` if a remote exists.)
+2. Remove linked worktree(s): `wt -C <main> remove --foreground --no-delete-branch <branch>` or `git -C <main> worktree remove <path>` (never `--force` on dirty worktrees), then `git -C <main> worktree prune`.
+3. Delete local branch: `git -C <main> branch -d <branch>` (use `-D` only when squash/rebase-merged and tip SHA matched above).
+4. Promote durable facts from the branch handoff into `state_dir/CONTEXT.md` and remove only the just-merged branch handoff.
+Verify `git -C <main> branch -a`, `git -C <main> worktree list`, and the branch handoff path are clear of `<branch>`.
 
 ## Guardrails
 - Clean up only the just-merged branch. Never delete the default branch or unrelated worktrees. Delete unmerged branches or dirty worktrees only with explicit approval.
