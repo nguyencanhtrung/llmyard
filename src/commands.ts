@@ -29,12 +29,26 @@ import {
   getLocalGitEmail,
   inspectGitRepo,
   inspectGitWorktreeState,
+  listChangedFilesForBranch,
+  listLocalBranchMergeState,
   listLocalBranches,
   listWorktrees,
   readCommittedFile,
   revListLeftRight,
   setLocalGitEmail,
 } from "./git.js";
+import {
+  auditDecisionsForDoctor,
+  countUnrecordedHandoffDecisions,
+  createDecisionFile,
+  formatDecisionDates,
+  formatDecisionResumeLine,
+  loadProjectDecisions,
+  renderDecisionMarkdown,
+  resolveDecisionId,
+  selectDecisionsForResume,
+  updateDecisionStatus,
+} from "./decisions.js";
 import {
   inspectManagedBlock,
   previewManagedBlockRemoval,
@@ -50,6 +64,10 @@ import {
   type ClusterConfig,
   type ClusterDeleteResult,
   type ClusterSetResult,
+  type DecideResult,
+  type DecisionRecord,
+  type DecisionsListResult,
+  type DecisionStatus,
   type DoctorFinding,
   type DoctorReport,
   type GitWorktreeState,
@@ -1864,6 +1882,10 @@ export function cmdDoctor(yardDir: string, opts: { rawYard?: string } = {}): Doc
       }
     }
 
+    for (const f of auditDecisionsForDoctor(project.id, resolved.state_dir, resolved.path)) {
+      findings.push(f);
+    }
+
     const handoffs = findBranchHandoffs(project.id, resolved.path, resolved.state_dir, null);
     const orphanedHandoffs = handoffs.filter((h) => h.orphaned);
     if (orphanedHandoffs.length > 0) {
@@ -2037,9 +2059,9 @@ function queryLlmtopTail(cwd: string): LlmtopReport {
   }
 }
 
-type GitleaksScanResult = "clean" | "leak" | "missing" | "error";
+export type GitleaksScanResult = "clean" | "leak" | "missing" | "error";
 
-function scanWithGitleaks(text: string): GitleaksScanResult {
+export function scanWithGitleaks(text: string): GitleaksScanResult {
   try {
     execFileSync("gitleaks", ["stdin", "--redact"], {
       input: text,
@@ -2114,6 +2136,64 @@ function applyFailClosedRedaction(
       },
     },
   ];
+
+  const decisionsLines = report.decisions
+    ? [
+        ...report.decisions.items.map(formatDecisionResumeLine),
+        ...(report.decisions.overflow_areas.length > 0
+          ? [`More: ${report.decisions.overflow_areas.map((a) => a.area).join(" ")}`]
+          : []),
+      ]
+    : [];
+  const decisionsText = decisionsLines.length > 0 ? decisionsLines.join("\n") : null;
+  if (decisionsText) {
+    fields.push({
+      name: "decisions",
+      get: () => decisionsText,
+      redact: (msg) => {
+        if (!report.decisions) return;
+        if (msg.includes("gitleaks unavailable")) {
+          report.decisions.hidden_count = report.decisions.items.length;
+          report.decisions.hidden_reason = "gitleaks unavailable";
+          report.decisions.items = [];
+          report.decisions.overflow_areas = [];
+          return;
+        }
+        if (msg.includes("gitleaks scan error") || msg.includes("gitleaks error")) {
+          report.decisions.hidden_count = report.decisions.items.length;
+          report.decisions.hidden_reason = "gitleaks error";
+          report.decisions.items = [];
+          report.decisions.overflow_areas = [];
+          return;
+        }
+        // Per-record fallback scan so one flagged decision does not hide the rest.
+        const kept = [];
+        let hidden = 0;
+        for (const item of report.decisions.items) {
+          const itemRes = scanWithGitleaks(formatDecisionResumeLine(item));
+          if (itemRes === "clean") {
+            kept.push(item);
+          } else {
+            hidden += 1;
+          }
+        }
+        if (report.decisions.overflow_areas.length > 0) {
+          const areaText = report.decisions.overflow_areas.map((a) => a.area).join(" ");
+          if (scanWithGitleaks(areaText) !== "clean") {
+            report.decisions.overflow_areas = [];
+          }
+        }
+        if (hidden === 0 && kept.length === report.decisions.items.length) {
+          hidden = report.decisions.items.length;
+          report.decisions.items = [];
+        } else {
+          report.decisions.items = kept;
+        }
+        report.decisions.hidden_count = hidden;
+        report.decisions.hidden_reason = "potential secret detected";
+      },
+    });
+  }
 
   const nonEmpty = fields.filter((f) => {
     const val = f.get();
@@ -2305,6 +2385,30 @@ export function cmdResume(yardDir: string, opts: ResumeOptions): ResumeReport {
 
   const llmtop = queryLlmtopTail(gitInfo?.toplevel ?? cwd);
 
+  let decisions: ResumeReport["decisions"] = null;
+  if (resolved) {
+    const loadedDecisions = loadProjectDecisions(resolved.state_dir);
+    const changedFiles = gitInfo
+      ? listChangedFilesForBranch(gitInfo.toplevel, gitInfo.branch, git?.status_lines ?? [])
+      : [];
+    const branchState = gitInfo
+      ? listLocalBranchMergeState(gitInfo.toplevel)
+      : { all: new Set<string>(), mergedIntoHead: new Set<string>() };
+    const unrecordedHandoffCount = countUnrecordedHandoffDecisions(
+      handoffContent,
+      loadedDecisions.records,
+    );
+    decisions = selectDecisionsForResume({
+      active: loadedDecisions.active,
+      changedFiles,
+      currentBranch: gitInfo?.branch ?? null,
+      localBranches: branchState.all,
+      mergedBranches: branchState.mergedIntoHead,
+      brief: Boolean(opts.brief),
+      unrecordedHandoffCount,
+    });
+  }
+
   const gate =
     resolved && gitInfo?.isLinkedWorktree && !/^issue:|^##\s+AC\b/im.test(handoffContent ?? "")
       ? GATE_MESSAGE
@@ -2318,6 +2422,7 @@ export function cmdResume(yardDir: string, opts: ResumeOptions): ResumeReport {
     owner,
     context,
     must: gatherMust(resolved),
+    decisions,
     gate,
     handoff,
     git,
@@ -2369,9 +2474,8 @@ function formatStaleNote(handoff: HandoffInfo): string {
   return ` [STALE: ${delta} since ${handoff.handoff_head}]`;
 }
 
-/** Format a ResumeReport into compact Markdown capped to ~150 lines (~55 for --brief). */
+/** Format a ResumeReport into compact Markdown capped to ~150 lines (~55 + decisions for --brief). */
 export function formatResumeMarkdown(report: ResumeReport, brief: boolean): string {
-  const maxLines = brief ? 55 : 150;
   const out: string[] = [];
 
   const title = report.resolved ? `${report.resolved.id}` : "unregistered";
@@ -2426,13 +2530,67 @@ export function formatResumeMarkdown(report: ResumeReport, brief: boolean): stri
       out.push("- (more Must lines omitted; read rule_files)");
     }
   }
-  const mustEnd = out.join("\n").split("\n").length;
+
+  let decisionLineCount = 0;
+  if (report.decisions) {
+    const d = report.decisions;
+    const beforeDecisions = out.length;
+    const blockBudget = brief ? 8 : 20;
+    const fixedLines =
+      1 +
+      (d.hidden_count > 0 ? 1 : 0) +
+      (d.overflow_areas.length > 0 ? 1 : 0) +
+      (d.unrecorded_handoff_count > 0 ? 1 : 0);
+    const itemSlots = Math.max(0, blockBudget - fixedLines);
+    const visibleItems = d.items.slice(0, itemSlots);
+    const omittedCount = d.items.length - visibleItems.length;
+    const overflowMap = new Map(d.overflow_areas.map((a) => [a.area, a.count]));
+    if (omittedCount > 0) {
+      for (const omitted of d.items.slice(itemSlots)) {
+        const area = omitted.area ?? "general";
+        overflowMap.set(area, (overflowMap.get(area) ?? 0) + 1);
+      }
+    }
+    const mergedOverflow = [...overflowMap.entries()]
+      .map(([area, count]) => ({ area, count }))
+      .sort((a, b) => b.count - a.count || a.area.localeCompare(b.area));
+
+    out.push(
+      `## Decisions (${d.total_active} active · record: llmyard decide "<title>" --why ...)`,
+    );
+    for (const item of visibleItems) {
+      out.push(formatDecisionResumeLine(item));
+    }
+    if (d.hidden_count > 0) {
+      out.push(
+        `- ${d.hidden_count} decision${d.hidden_count === 1 ? "" : "s"} hidden (${d.hidden_reason ?? "gitleaks"})`,
+      );
+    }
+    if (mergedOverflow.length > 0) {
+      const summary = mergedOverflow.map((a) => `${a.area} (${a.count})`).join(" · ");
+      out.push(`- More: ${summary} -> llmyard decisions --area <x>`);
+    }
+    if (d.unrecorded_handoff_count > 0) {
+      out.push(
+        `- handoff has ${d.unrecorded_handoff_count} unrecorded D: line${d.unrecorded_handoff_count === 1 ? "" : "s"}`,
+      );
+    }
+    decisionLineCount = out.length - beforeDecisions;
+  }
+  const protectedEnd = out.join("\n").split("\n").length;
+  const maxLines = brief
+    ? 55 + (report.decisions && report.decisions.total_active > 0 ? Math.min(10, decisionLineCount) : 0)
+    : 150;
 
   if (report.handoff.content) {
     out.push("## Branch Handoff");
     out.push(...capHeadAndTail(report.handoff.content, brief ? 12 : 35, brief ? 3 : 5));
   }
-  pushTruncatedBlock(out, "Context", report.context, brief ? 10 : 30);
+  if (brief && report.context) {
+    out.push(`- context: CONTEXT.md (${countLines(report.context)} lines -> read)`);
+  } else {
+    pushTruncatedBlock(out, "Context", report.context, 30);
+  }
   pushTruncatedBlock(out, "Owner", report.owner, brief ? 6 : 20);
 
   if (report.git) {
@@ -2501,8 +2659,8 @@ export function formatResumeMarkdown(report: ResumeReport, brief: boolean): stri
 
   const lines = out.join("\n").split("\n");
   if (lines.length > maxLines) {
-    // The header and Must block (first mustEnd lines) are never cut.
-    const keep = Math.max(maxLines - 1, mustEnd);
+    // The header, Must, and Decisions blocks (first protectedEnd lines) are never cut.
+    const keep = Math.max(maxLines - 1, protectedEnd);
     if (keep >= lines.length) return lines.join("\n");
     return `${lines.slice(0, keep).join("\n")}\n... (truncated to ${keep + 1} lines)`;
   }
@@ -2561,5 +2719,197 @@ export function cmdPrune(yardDir: string, opts: PruneOptions): PruneReport {
     orphaned: candidates.filter((c) => c.orphaned).length,
     deleted: candidates.filter((c) => c.deleted).length,
     candidates,
+  };
+}
+
+export interface DecideOptions {
+  path?: string;
+  positional?: string;
+  why?: string;
+  rejected?: string;
+  area?: string;
+  paths?: string[];
+  supersedes?: string[];
+  status?: string;
+  drop?: string;
+}
+
+/** Create a new project decision record or update an existing decision's status. */
+export function cmdDecide(yardDir: string, opts: DecideOptions): DecideResult {
+  const cwd = canonicalPath(opts.path ?? process.cwd());
+  const resolved = cmdResolve(yardDir, { path: cwd });
+  const loaded = loadProjectDecisions(resolved.state_dir);
+  const { iso } = formatDecisionDates();
+
+  if (opts.drop) {
+    if (opts.positional) {
+      throw new Error("Cannot combine --drop <id> with a positional argument");
+    }
+    if (
+      opts.why !== undefined ||
+      opts.rejected !== undefined ||
+      opts.area !== undefined ||
+      (opts.paths && opts.paths.length > 0) ||
+      (opts.supersedes && opts.supersedes.length > 0) ||
+      opts.status !== undefined
+    ) {
+      throw new Error("Cannot combine --drop with creation or --status flags");
+    }
+    const target = resolveDecisionId(loaded.records, opts.drop);
+    const updated = updateDecisionStatus(target.file_path, "rejected", iso);
+    return {
+      action: "updated",
+      project_id: resolved.id,
+      id: updated.id,
+      file_path: updated.file_path,
+      title: updated.title,
+      status: updated.status,
+      area: updated.area,
+      warnings: [],
+    };
+  }
+
+  // Update mode when --status is given without --why and with a positional ID.
+  if (opts.status && !opts.why && opts.positional) {
+    if (
+      opts.rejected !== undefined ||
+      opts.area !== undefined ||
+      (opts.paths && opts.paths.length > 0) ||
+      (opts.supersedes && opts.supersedes.length > 0)
+    ) {
+      throw new Error("Cannot combine status update (--status <status> <id>) with creation flags");
+    }
+    const status = opts.status.trim() as DecisionStatus;
+    if (status !== "proposed" && status !== "accepted" && status !== "rejected") {
+      throw new Error(`Invalid --status "${opts.status}" (expected proposed, accepted, or rejected)`);
+    }
+    const target = resolveDecisionId(loaded.records, opts.positional);
+    const updated = updateDecisionStatus(target.file_path, status, iso);
+    return {
+      action: "updated",
+      project_id: resolved.id,
+      id: updated.id,
+      file_path: updated.file_path,
+      title: updated.title,
+      status: updated.status,
+      area: updated.area,
+      warnings: [],
+    };
+  }
+
+  const title = (opts.positional ?? "").replace(/\s+/g, " ").trim();
+  if (!title) {
+    throw new Error('decide requires "<title>" --why "..." (or --status <status> <id> / --drop <id>)');
+  }
+  const why = opts.why?.trim() ?? "";
+  if (!why) {
+    throw new Error('decide requires --why "..." when creating a decision');
+  }
+
+  const statusRaw = (opts.status ?? "accepted").trim() as DecisionStatus;
+  if (statusRaw !== "proposed" && statusRaw !== "accepted") {
+    throw new Error(`Invalid initial --status "${opts.status}" (expected proposed or accepted)`);
+  }
+
+  const area = opts.area?.trim() || null;
+  const paths = (opts.paths ?? [])
+    .flatMap((v) => v.split(","))
+    .map((v) => v.trim())
+    .filter((v) => v.length > 0);
+  const supersedeQueries = (opts.supersedes ?? [])
+    .flatMap((v) => v.split(","))
+    .map((v) => v.trim())
+    .filter((v) => v.length > 0);
+  const supersedes = supersedeQueries.map((q) => resolveDecisionId(loaded.records, q).id);
+
+  const warnings: string[] = [];
+  if (area) {
+    const existingAreas = [
+      ...new Set(
+        loaded.records
+          .map((r) => r.area)
+          .filter((a): a is string => a !== null && a.length > 0),
+      ),
+    ].sort();
+    if (existingAreas.length > 0 && !existingAreas.includes(area)) {
+      warnings.push(`new area "${area}"; existing: ${existingAreas.join(", ")}`);
+    }
+  }
+
+  const gitInfo = inspectGitRepo(cwd);
+  const decisionsDir = join(resolved.state_dir, "decisions");
+  const rejected = opts.rejected?.trim() || null;
+
+  const now = new Date();
+  const createdIso = now.toISOString();
+  // Scan rendered content with gitleaks before writing.
+  let pendingContent = "";
+  const buildContent = (id: string): string => {
+    pendingContent = renderDecisionMarkdown({
+      id,
+      title,
+      status: statusRaw,
+      created: createdIso,
+      statusChanged: iso,
+      area,
+      paths,
+      originBranch: gitInfo?.branch ?? null,
+      originHead: gitInfo?.headSha ?? null,
+      supersedes,
+      why,
+      rejected,
+    });
+    return pendingContent;
+  };
+
+  const preview = buildContent("00000000-aaaaaa");
+  const leakStatus = scanWithGitleaks(preview);
+  if (leakStatus === "leak") {
+    throw new Error("gitleaks flagged potential secret in decision content; rephrase and retry");
+  }
+  if (leakStatus === "error") {
+    throw new Error("gitleaks scan failed; refusing to write unscanned decision");
+  }
+  if (leakStatus === "missing") {
+    warnings.push("gitleaks missing; written without write-side secret scan");
+  }
+
+  const { id, filePath } = createDecisionFile(decisionsDir, title, buildContent, now);
+  return {
+    action: "created",
+    project_id: resolved.id,
+    id,
+    file_path: filePath,
+    title,
+    status: statusRaw,
+    area,
+    warnings,
+  };
+}
+
+export interface DecisionsOptions {
+  path?: string;
+  area?: string;
+  all?: boolean;
+}
+
+/** List project decisions (active by default, optionally filtered by --area or --all). */
+export function cmdDecisions(yardDir: string, opts: DecisionsOptions): DecisionsListResult {
+  const cwd = canonicalPath(opts.path ?? process.cwd());
+  const resolved = cmdResolve(yardDir, { path: cwd });
+  const loaded = loadProjectDecisions(resolved.state_dir);
+  const areaFilter = opts.area?.trim() || null;
+  const includeAll = Boolean(opts.all);
+
+  let list: DecisionRecord[] = includeAll ? loaded.records : loaded.active;
+  if (areaFilter) {
+    list = list.filter((r) => r.area === areaFilter);
+  }
+
+  return {
+    project_id: resolved.id,
+    area_filter: areaFilter,
+    include_all: includeAll,
+    decisions: list,
   };
 }

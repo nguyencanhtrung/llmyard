@@ -64,6 +64,8 @@ llmyard project set my-app --rule evidence
 llmyard project mv my-app --id my-app-v2
 llmyard sync --dry-run
 llmyard resume --path . [--brief] [--diff] [--json]
+llmyard decide "<title>" --why "..." [--area <x>] [--paths <glob,...>]
+llmyard decisions [--area <x>] [--all] [--full] [--json]
 llmyard detach my-app-v2 --dry-run --archive
 llmyard doctor
 llmyard list --json          # any command: --json for machine-readable output

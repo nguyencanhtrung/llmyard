@@ -6,6 +6,8 @@ import {
   cmdClusterDelete,
   cmdClusterRm,
   cmdClusterSet,
+  cmdDecide,
+  cmdDecisions,
   cmdDetach,
   cmdDoctor,
   cmdInit,
@@ -32,6 +34,8 @@ import {
   formatAttach,
   formatClusterDelete,
   formatClusterSet,
+  formatDecide,
+  formatDecisions,
   formatDetach,
   formatDoctor,
   formatError,
@@ -65,6 +69,8 @@ Usage:
   llmyard detach <id|root-path> [--dry-run] [--archive]
   llmyard resolve [<id> | --path <dir>]
   llmyard resume [--path <dir>] [--brief] [--diff] [--json]
+  llmyard decide "<title>" --why "..." [options]
+  llmyard decisions [--area <x>] [--all] [--full] [--json]
   llmyard prune [<id> | --path <dir>] [--older-than <Nd>] [--apply]
   llmyard list
   llmyard doctor
@@ -113,6 +119,15 @@ const CLI_OPTIONS = {
   archive: { type: "boolean" },
   "dry-run": { type: "boolean" },
   "older-than": { type: "string" },
+  why: { type: "string" },
+  rejected: { type: "string" },
+  area: { type: "string" },
+  paths: { type: "string", multiple: true },
+  supersedes: { type: "string", multiple: true },
+  status: { type: "string" },
+  drop: { type: "string" },
+  full: { type: "boolean" },
+  all: { type: "boolean" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
 } as const;
@@ -146,9 +161,14 @@ const STRING_OPTION_KEYS = [
   "wiki",
   "path",
   "older-than",
+  "why",
+  "rejected",
+  "area",
+  "status",
+  "drop",
 ] as const;
 
-const MULTI_STRING_OPTION_KEYS = ["rule", "rules", "provider", "providers"] as const;
+const MULTI_STRING_OPTION_KEYS = ["rule", "rules", "provider", "providers", "paths", "supersedes"] as const;
 
 const PRE_CMD_VALUE_FLAGS = new Set([
   "--yard",
@@ -162,6 +182,13 @@ const PRE_CMD_VALUE_FLAGS = new Set([
   "--wiki",
   "--path",
   "--older-than",
+  "--why",
+  "--rejected",
+  "--area",
+  "--paths",
+  "--supersedes",
+  "--status",
+  "--drop",
 ]);
 
 const SUBCOMMANDS = new Set(["create", "set", "rm", "delete", "mv"]);
@@ -574,6 +601,30 @@ function main(): void {
       } else {
         console.log(formatResumeMarkdown(report, Boolean(values.brief)));
       }
+      return;
+    }
+    case "decide": {
+      const result = cmdDecide(yardDir, {
+        path: values.path as string | undefined,
+        positional: positionals[1],
+        why: values.why as string | undefined,
+        rejected: values.rejected as string | undefined,
+        area: values.area as string | undefined,
+        paths: values.paths as string[] | undefined,
+        supersedes: values.supersedes as string[] | undefined,
+        status: values.status as string | undefined,
+        drop: values.drop as string | undefined,
+      });
+      emit(result, formatDecide);
+      return;
+    }
+    case "decisions": {
+      const result = cmdDecisions(yardDir, {
+        path: values.path as string | undefined,
+        area: values.area as string | undefined,
+        all: Boolean(values.all),
+      });
+      emit(result, (r) => formatDecisions(r, Boolean(values.full)));
       return;
     }
     case "prune": {

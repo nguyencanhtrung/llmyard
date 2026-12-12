@@ -171,12 +171,42 @@ ${COMMON}`,
 
   resume: `Usage: llmyard resume [--path <dir>] [--brief] [--diff]
 
-Print the resume context (rule files, handoff) for a project.
+Print the resume context (rule files, decisions, handoff) for a project.
 
 Options:
   --path <dir>           Directory to look up
   --brief                Shorter output
   --diff                 Include diff hunks
+
+${COMMON}`,
+
+  decide: `Usage: llmyard decide "<title>" --why "..." [options]
+       llmyard decide --status <proposed|accepted|rejected> <id>
+       llmyard decide --drop <id>
+
+Record a cross-session design decision or update an existing decision status.
+
+Options:
+  --why <text>           Rationale for the decision (required when creating)
+  --rejected <text>      Rejected alternatives
+  --area <name>          Free-form area label (e.g. auth, storage)
+  --paths <glob,...>     Repo-relative path globs (repeatable or comma-separated)
+  --supersedes <id,...>  Existing decision ID(s) replaced by this decision
+  --status <status>      Initial status (proposed|accepted) or new status for <id>
+  --drop <id>            Mark an existing decision as rejected
+  --path <dir>           Project directory (default: cwd)
+
+${COMMON}`,
+
+  decisions: `Usage: llmyard decisions [--area <x>] [--all] [--full] [--path <dir>]
+
+List recorded design decisions for a project.
+
+Options:
+  --area <name>          Filter by area
+  --all                  Include rejected and superseded decisions
+  --full                 Show rationale, rejected alternatives, paths, and origin
+  --path <dir>           Project directory (default: cwd)
 
 ${COMMON}`,
 

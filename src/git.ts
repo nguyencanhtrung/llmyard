@@ -309,3 +309,105 @@ export function setLocalGitEmail(repoDir: string, email: string): void {
     stdio: ["ignore", "ignore", "pipe"],
   });
 }
+
+/** Detect the repository's default branch (origin/HEAD, else local main/master). */
+export function detectDefaultBranch(dir: string): string | null {
+  const sym = runGitOptional(dir, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+  if (sym) {
+    const trimmed = sym.trim();
+    const prefix = "refs/remotes/origin/";
+    if (trimmed.startsWith(prefix)) {
+      return trimmed.slice(prefix.length);
+    }
+  }
+  for (const candidate of ["main", "master"]) {
+    if (runGitOptional(dir, ["show-ref", "--verify", "--quiet", `refs/heads/${candidate}`]) !== null) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/** Extract repo-relative file paths from `git status --porcelain=v2 --branch` lines. */
+function extractStatusPaths(statusLines: string[]): string[] {
+  const paths: string[] = [];
+  for (const line of statusLines) {
+    if (line.startsWith("#")) continue;
+    if (line.startsWith("? ") || line.startsWith("! ")) {
+      const p = line.slice(2).trim();
+      if (p) paths.push(p);
+      continue;
+    }
+    if (line.startsWith("1 ")) {
+      const parts = line.split(" ");
+      if (parts.length >= 9) {
+        paths.push(parts.slice(8).join(" "));
+      }
+      continue;
+    }
+    if (line.startsWith("2 ")) {
+      const tabIdx = line.indexOf("\t");
+      const firstPart = (tabIdx >= 0 ? line.slice(0, tabIdx) : line).split(" ");
+      if (firstPart.length >= 10) {
+        paths.push(firstPart.slice(9).join(" "));
+      }
+      if (tabIdx >= 0) {
+        const orig = line.slice(tabIdx + 1).trim();
+        if (orig) paths.push(orig);
+      }
+      continue;
+    }
+    if (line.startsWith("u ")) {
+      const parts = line.split(" ");
+      if (parts.length >= 11) {
+        paths.push(parts.slice(10).join(" "));
+      }
+    }
+  }
+  return paths;
+}
+
+/**
+ * List changed repo-relative files for T1 glob matching:
+ * status paths + (when not on default branch) `merge-base(default, HEAD)..HEAD`.
+ */
+export function listChangedFilesForBranch(
+  dir: string,
+  currentBranch: string | null,
+  statusLines: string[],
+): string[] {
+  const changed = new Set<string>(extractStatusPaths(statusLines));
+  const defaultBranch = detectDefaultBranch(dir);
+  if (defaultBranch && currentBranch && currentBranch !== defaultBranch) {
+    const mergeBase =
+      runGitOptional(dir, ["merge-base", defaultBranch, "HEAD"])?.trim() ??
+      runGitOptional(dir, ["merge-base", `origin/${defaultBranch}`, "HEAD"])?.trim();
+    if (mergeBase) {
+      const diffOut = runGitOptional(dir, ["diff", "--name-only", `${mergeBase}..HEAD`]);
+      if (diffOut) {
+        for (const line of diffOut.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (trimmed) changed.add(trimmed);
+        }
+      }
+    }
+  }
+  return [...changed];
+}
+
+/** List local branches and which of them are merged into HEAD. */
+export function listLocalBranchMergeState(dir: string): {
+  all: Set<string>;
+  mergedIntoHead: Set<string>;
+} {
+  const all = new Set<string>(listLocalBranches(dir) ?? []);
+  const mergedIntoHead = new Set<string>();
+  const mergedOut = runGitOptional(dir, ["branch", "--merged", "HEAD", "--format=%(refname:short)"]);
+  if (mergedOut) {
+    for (const line of mergedOut.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed) mergedIntoHead.add(trimmed);
+    }
+  }
+  return { all, mergedIntoHead };
+}

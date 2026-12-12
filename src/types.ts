@@ -133,6 +133,62 @@ export interface HandoffInfo {
   age_seconds: number | null;
 }
 
+export type DecisionStatus = "proposed" | "accepted" | "rejected";
+
+export interface DecisionRecord {
+  id: string;
+  file_path: string;
+  title: string;
+  status: DecisionStatus;
+  created: string | null;
+  status_changed: string | null;
+  area: string | null;
+  paths: string[];
+  origin_branch: string | null;
+  origin_head: string | null;
+  supersedes: string[];
+  superseded_by: string[];
+  why: string;
+  rejected: string | null;
+  body: string;
+}
+
+export interface DecisionResumeItem {
+  id: string;
+  title: string;
+  status: DecisionStatus;
+  area: string | null;
+  tier: "T1" | "T2";
+  unmerged_branch: string | null;
+}
+
+export interface DecisionResumeSummary {
+  total_active: number;
+  items: DecisionResumeItem[];
+  overflow_areas: Array<{ area: string; count: number }>;
+  unrecorded_handoff_count: number;
+  hidden_count: number;
+  hidden_reason: string | null;
+}
+
+export interface DecideResult {
+  action: "created" | "updated";
+  project_id: string;
+  id: string;
+  file_path: string;
+  title: string;
+  status: DecisionStatus;
+  area: string | null;
+  warnings: string[];
+}
+
+export interface DecisionsListResult {
+  project_id: string;
+  area_filter: string | null;
+  include_all: boolean;
+  decisions: DecisionRecord[];
+}
+
 export interface ResumeReport {
   cwd: string;
   resolved: ResolveResult | null;
@@ -141,6 +197,7 @@ export interface ResumeReport {
   owner: string | null;
   context: string | null;
   must: Array<{ file: string; lines: string[]; has_must: boolean; truncated: boolean }>;
+  decisions: DecisionResumeSummary | null;
   gate: string | null;
   handoff: HandoffInfo;
   git: GitWorktreeState | null;

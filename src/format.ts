@@ -5,6 +5,8 @@ import type {
   ClusterConfig,
   ClusterDeleteResult,
   ClusterSetResult,
+  DecideResult,
+  DecisionsListResult,
   DoctorReport,
   ListReport,
   ProjectMutationResult,
@@ -320,4 +322,38 @@ export function formatInit(r: { yard: string; created: string[] }): string {
 
 export function formatError(message: string): string {
   return `${styleText(["bold", "red"], "error:", { stream: process.stderr })} ${message}`;
+}
+
+export function formatDecide(r: DecideResult): string {
+  const verb = r.action === "created" ? "Recorded" : "Updated";
+  const area = r.area ? ` ${dim(`(${r.area})`)}` : "";
+  const lines = [
+    `${done(`${verb} ${id(r.id)}`)}${area} ${dim(`[${r.status}]`)} — ${r.title}`,
+    `  ${path(r.file_path)}`,
+  ];
+  for (const w of r.warnings) {
+    lines.push(`  ${styleText("yellow", "warning:")} ${w}`);
+  }
+  return lines.join("\n");
+}
+
+export function formatDecisions(r: DecisionsListResult, full = false): string {
+  if (r.decisions.length === 0) {
+    const scope = r.area_filter ? ` in area "${r.area_filter}"` : "";
+    return `${dim(`No ${r.include_all ? "" : "active "}decisions for ${r.project_id}${scope}.`)}`;
+  }
+  const lines = [`${id(r.project_id)} ${dim(`(${r.decisions.length} decision${r.decisions.length === 1 ? "" : "s"})`)}`];
+  for (const d of r.decisions) {
+    const shortId = d.id.split("-")[1] ?? d.id;
+    const area = d.area ? ` (${d.area})` : "";
+    const sup = d.superseded_by.length > 0 ? ` [superseded by ${d.superseded_by.join(", ")}]` : "";
+    lines.push(`- [${id(shortId)}]${area} ${d.title} ${dim(`[${d.status}]`)}${sup}`);
+    if (full) {
+      if (d.why) lines.push(`  why: ${d.why}`);
+      if (d.rejected) lines.push(`  rejected: ${d.rejected}`);
+      if (d.paths.length > 0) lines.push(`  paths: ${d.paths.join(", ")}`);
+      if (d.origin_branch) lines.push(`  origin: ${d.origin_branch}${d.origin_head ? ` @ ${d.origin_head}` : ""}`);
+    }
+  }
+  return lines.join("\n");
 }
