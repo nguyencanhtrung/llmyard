@@ -92,7 +92,7 @@ function makeFakeGitleaksPath(dir, mode = "clean") {
   if (mode !== "missing") {
     const script =
       mode === "clean"
-        ? "#!/bin/sh\nexit 0\n"
+        ? "#!/bin/sh\nwhile read -r l; do :; done\nexit 0\n"
         : `#!/bin/sh\nwhile IFS= read -r line || [ -n "$line" ]; do\n  case "$line" in *SECRET_LEAK_TOKEN*) exit 1;; esac\ndone\nexit 0\n`;
     writeFileSync(join(binDir, "gitleaks"), script, "utf8");
     chmodSync(join(binDir, "gitleaks"), 0o755);
@@ -133,7 +133,7 @@ test("decide creates base32 records, warns on new area, updates status in-place 
       ],
       env,
     );
-    assert.equal(d1.status, 0);
+    assert.equal(d1.status, 0, `d1 failed: ${d1.stderr} ${d1.stdout}`);
     assert.equal(d1.json.action, "created");
     assert.match(d1.json.id, /^\d{8}-[a-z2-7]{6}$/);
     assert.equal(d1.json.status, "proposed");
@@ -154,7 +154,7 @@ test("decide creates base32 records, warns on new area, updates status in-place 
       ],
       env,
     );
-    assert.equal(d2.status, 0);
+    assert.equal(d2.status, 0, `d2 failed: ${d2.stderr} ${d2.stdout}`);
     assert.ok(d2.json.warnings.some((w) => w.includes('new area "resume"') && w.includes("storage")));
 
     // Add an unknown v0.4 frontmatter key to d1 and update status in-place.
@@ -298,7 +298,7 @@ test("resume selector ranks T1 via merge-base..HEAD, preserves T4 + Must + Owner
         ],
         env,
       );
-      assert.equal(res.status, 0);
+      assert.equal(res.status, 0, `storage dec ${i} failed: ${res.stderr} ${res.stdout}`);
     }
 
     // Add a long branch handoff (>20 lines) with 1 unrecorded `- D:` line + 1 already-dropped `- D:` line to pressure-test the cap.
@@ -396,7 +396,7 @@ test("per-record Gitleaks redaction hides only flagged decision, write-side reje
     try {
       const errBin = join(errRoot, "bin");
       mkdirSync(errBin, { recursive: true });
-      writeFileSync(join(errBin, "gitleaks"), "#!/bin/sh\nexit 2\n", "utf8");
+      writeFileSync(join(errBin, "gitleaks"), "#!/bin/sh\nwhile read -r l; do :; done\nexit 2\n", "utf8");
       chmodSync(join(errBin, "gitleaks"), 0o755);
       const sysGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
       symlinkSync(sysGit, join(errBin, "git"));
