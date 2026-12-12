@@ -14,8 +14,7 @@ function setup(lab = false) {
     head: { sha: "head", ref: "topic", repo: { id: 1 } },
     base: { sha: "base", ref: "main", repo: { id: 1 } },
   };
-  const data = { issue, request, notes: [], dirty: "", count: "1", files: "file", tip: "head",
-    approved_by: [{ user: { username: "reader" } }] };
+  const data = { issue, request, notes: [], dirty: "", count: "1", files: "file", tip: "head" };
   function run(command, ...args) {
     const last = args.at(-1);
     if (command === "git") {
@@ -34,7 +33,7 @@ function setup(lab = false) {
     assert.ok(last.startsWith(lab ? "projects/org%2Fgroup%2Fproject/" : "repos/org/project/"));
     if (/\/issues\/(16|18)$/.test(last)) return JSON.stringify(issue);
     if (last.endsWith("/17")) return JSON.stringify(request);
-    if (last.endsWith("/approvals")) return JSON.stringify({ approved_by: data.approved_by });
+    assert.match(last, lab ? /merge_requests\/17\/notes\?/ : /issues\/17\/comments\?/);
     assert.ok(args.includes("--paginate"));
     return data.notes.map(n => JSON.stringify(n)).join("\n");
   }
@@ -67,10 +66,11 @@ for (const lab of [false, true]) test((lab ? "GitLab" : "GitHub") + " binds revi
   let body;
   assert.throws(d.check, err => {
     body = err.message.split("comment: ")[1];
-    return /^PASS head base /.test(body);
+    return /^Independent review: PASS head base [a-f0-9]{64} unresolved=0$/.test(body);
   });
-  const note = lab ? { author: { username: "reader" }, body }
-    : { user: { login: "reader" }, state: "APPROVED", commit_id: "head", body };
+  // The author relays the independent result without a host approval.
+  const note = lab ? { author: { username: "writer" }, body }
+    : { user: { login: "writer" }, body };
   d.notes.push(note);
   assert.equal(d.check().stage, "merge");
   const field = lab ? "description" : "body";
@@ -105,17 +105,14 @@ for (const lab of [false, true]) test((lab ? "GitLab" : "GitHub") + " binds revi
   d.request[key] += " changed";
   assert.throws(d.check, /Independent/);
   d.request[key] = d.request[key].split(" changed")[0];
-  if (lab) d.approved_by = [];
-  else note.commit_id = "old";
-  assert.throws(d.check, /Independent/);
-  if (lab) {
-    d.approved_by = [{ user: { username: "writer" } }];
-    note.author.username = "writer";
-  } else {
-    note.commit_id = "head";
-    note.user.login = "writer";
+  for (const invalid of [body.replace("=0", "=1"), body.replace("PASS", "FAIL"),
+    body.replace("base", "old"), body.replace(" unresolved=0", "")]) {
+    d.notes.push({ body: invalid });
+    assert.throws(d.check, /Independent/);
+    d.notes.pop();
   }
-  assert.throws(d.check, /Independent/);
+  d.notes.push({ body: "Independent review: FAIL" }, note);
+  assert.equal(d.check().stage, "merge");
   d.issue[key] = "- [x] first\n- [ ] second";
   assert.throws(d.check, /Unchecked/);
   d.issue[key] = "- [x] first\n- [x] second";

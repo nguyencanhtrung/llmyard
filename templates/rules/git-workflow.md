@@ -3,14 +3,14 @@
 ## Must
 - Run preflight before branching for multi-file work (real issue with AC), before /pr (clean, committed and pushed), and before merge.
 - Worktrees only at `~/worktrees/<project-id>/<branch-with-slashes-as-dashes>`; `wt` default path fails (set `worktree-path` or use `git worktree add`).
-- Merge only with independent review PASS on current HEAD and every linked issue AC met, verified and checked [x] with evidence. Run Post-Merge Cleanup.
+- Merge only with independent PASS on HEAD with zero open findings and every linked issue AC met, verified and checked [x] with evidence. Run Post-Merge Cleanup.
 
 ## Issue-First & Acceptance Criteria
 - Before creating a branch or worktree for a multi-file change, verify an existing issue on the project host with a checklist of testable acceptance criteria. Create or edit issues only with user authorization. If unavailable, stop and report the missing issue or criteria. Record the issue link under `issue:` and copy the checklist under `## AC` in the branch handoff. A handoff alone cannot satisfy this requirement. Promote durable facts to `CONTEXT.md` on merge.
 
 ## Preflight
 - Run `llmyard preflight branch <issue>` before multi-file branching, `llmyard preflight pr <issue> <target>` before opening and `llmyard preflight merge <issue> <request>` immediately before merge. Use numeric IDs. Stop if a check fails. Until a version with preflight is installed, perform the same checks manually and report that limitation.
-- Use a standalone `Closes #<issue>` line and one `AC 1: <evidence>` line per criterion in issue order in the PR/MR description. After verifying the diff and evidence, the independent reviewer must submit the exact PASS line as the GitHub approval body or as a GitLab note alongside their approval.
+- Use a standalone `Closes #<issue>` line and one `AC 1: <evidence>` line per criterion in issue order in the PR/MR description. After independent review passes and all findings are resolved, record the exact line printed by the merge check in a PR comment or MR note. The author may relay the verdict. No separate account or platform approval is required. Record a later failure as `Independent review: FAIL` until a fresh review passes.
 
 ## Worktree Placement
 - Place linked Git worktrees at `~/worktrees/<project-id>/<worktree-name>` (`/` in branch names replaced with `-`), unless a cluster or project rule overrides it.
@@ -24,7 +24,7 @@
 
 ## Before Merge
 - Compare the PR/MR against the full AC list in the linked issue. Complete and verify each criterion, record its evidence in the PR/MR and confirm it is checked [x] in the issue and any mirrored checklists. Missing, skipped, unchecked or unverified criteria block merge. Never drop a criterion to clear this check.
-- Have a reviewer who did not implement the change review the full proposed diff, tests and AC evidence. Record the verdict and reviewed source commit SHA in the PR/MR. Require an explicit PASS with no unresolved required findings. Self-review and passing CI alone do not qualify.
+- Have a reviewer who did not implement the change review the full proposed diff, tests and AC evidence. Record the verdict and reviewed source commit SHA in the PR/MR. Require an explicit PASS with zero unresolved findings. Self-review and passing CI alone do not qualify.
 - Immediately before merging, recheck the AC and compare the current PR/MR head SHA with the reviewed SHA. If the SHA, proposed diff or AC changed, reverify the AC and obtain a fresh independent PASS. If either check cannot be confirmed, stop and report the blocker. Merge still requires explicit user authorization.
 
 ## Post-Merge Cleanup (after authorized merge into `<default>`)

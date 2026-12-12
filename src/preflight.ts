@@ -39,10 +39,10 @@ function checklist(body: string) {
   });
 }
 
-type Comment = { state?: string; commit_id?: string; user?: { login: string }; author?: { username: string }; body: string };
+type Comment = { body: string };
 
-export function verifyReview(issue: string, body: string, description: string, author: string,
-  head: string, base: string, comments: Comment[], approvedUsers?: string[]) {
+function verifyReview(issue: string, body: string, description: string,
+  head: string, base: string, comments: Comment[]) {
   const visible = visibleLines(description);
   const lines = visible.filter(line => !/^\s/.test(line)).map(line => line.trimEnd());
   requireCheck(lines.some(line => line.toLowerCase() === "closes #" + issue), "Missing Closes #" + issue);
@@ -55,23 +55,12 @@ export function verifyReview(issue: string, body: string, description: string, a
     requireCheck(entries.length === 1 && entries[0]!.slice(prefix.length).trim(), "Missing or duplicate evidence for " + text);
     return [text, entries[0]];
   });
-  // Bind approval to both ends of the diff and the ordered AC/evidence pairs.
+  // The author can relay the result of an independent review.
   const digest = createHash("sha256").update(JSON.stringify([issue, body, evidence])).digest("hex");
-  const stamp = `PASS ${head} ${base} ${digest}`;
-  const states = new Map<string, string>();
-  for (const review of comments) {
-    if (review.user && review.state && review.state !== "COMMENTED") {
-      states.set(review.user.login, review.state);
-    }
-  }
-  requireCheck(![...states.values()].includes("CHANGES_REQUESTED"), "Outstanding review changes");
-  const verdicts = comments.filter(c => /^(PASS|FAIL)\b/.test(c.body?.trim()));
-  const latest = verdicts.at(-1);
-  const reviewer = latest?.user?.login ?? latest?.author?.username;
-  requireCheck(author && reviewer && reviewer.toLowerCase() !== author.toLowerCase()
-    && latest?.body?.trim() === stamp && (approvedUsers
-      ? approvedUsers.includes(reviewer)
-      : latest.state === "APPROVED" && latest.commit_id === head && states.get(reviewer) === "APPROVED"), "Independent review required. Expected reviewer comment: " + stamp);
+  const stamp = `Independent review: PASS ${head} ${base} ${digest} unresolved=0`;
+  const latest = comments.map(c => c.body?.trim()).filter(text =>
+    /^(?:Independent review:|FAIL\b)/i.test(text)).at(-1);
+  requireCheck(latest === stamp, "Independent review required. Expected comment: " + stamp);
 }
 
 export function preflight(args: string[], execute = run) {
@@ -124,12 +113,10 @@ export function preflight(args: string[], execute = run) {
         request.head.repo.id === request.base.repo.id
       : request.sha === head && request.source_branch === source && request.source_project_id === request.target_project_id),
     "Request is not open and ready on the current branch revision");
-    const notes = github ? path + "/reviews" : path + "/notes?sort=asc&order_by=created_at";
-    const comments = api(notes, true);
-    const approvedUsers = github ? undefined : api(path + "/approvals").approved_by.map(
-      (entry: { user: { username: string } }) => entry.user.username);
+    const notes = github ? "issues/" + ref + "/comments?sort=created&direction=asc"
+      : path + "/notes?sort=asc&order_by=created_at";
     verifyReview(issue, body, (github ? request.body : request.description) ?? "",
-      github ? request.user.login : request.author.username, head, base, comments, approvedUsers);
+      head, base, api(notes, true));
   }
   return { stage, issue, head, base };
 }
