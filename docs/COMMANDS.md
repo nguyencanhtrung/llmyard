@@ -342,3 +342,14 @@ llmyard doctor
 ▸ Tools  git ✓  gitleaks ✓  wt ✓  llmtop ✓
 ▸ Findings (0)  none
 ```
+
+## Delivery preflight
+
+Run from the checkout. Each command reads Git and the host API and exits 1 on a failed or unavailable check. Use authenticated `gh` for github.com or `glab` for GitLab. Use a same-project source branch and numeric IDs. GitLab uses the origin hostname for the API. Fetch target history first if needed.
+
+1. Before branching for multi-file work run `llmyard preflight branch 16`. The project must have open issue #16 with a Markdown task list. Use one checkbox per criterion. All issue checkboxes count in document order.
+2. After an authorized push run `llmyard preflight pr 16 main`. The tree must be clean, the remote source must match HEAD and the proposed commits must change files relative to the merge base with main.
+3. In the request description include an unindented standalone `Closes #16` and one unindented evidence line per criterion, for example `AC 1: npm test passed the missing-issue case`. Complete each criterion and check it off on the issue and mirrored lists.
+4. Run `llmyard preflight merge 16 17` for request #17. Have an independent reviewer check the full diff, tests and AC evidence. Resolve every finding and repeat the review after fixes. Record failures with a new `Independent review: FAIL` comment.
+5. After PASS, copy the exact `Independent review: PASS <source SHA> <target SHA> <digest> unresolved=0` line from the command into a new PR comment or MR note. The author can relay the result using the same account. No platform approval is required.
+6. Rerun immediately before an authorized merge. The latest review record must match both tips, issue number, full issue body and AC evidence. Changes require fresh review. The record attests to independence and resolution of findings. Verify those facts directly. The command does not enforce server policy.
