@@ -247,6 +247,45 @@ llmyard resume --path . --json
 
 ---
 
+### `llmyard decide "<title>" --why "..."`
+Record a cross-session design decision in `<yard>/state/<id>/decisions/YYYYMMDD-<6-base32>-<slug>.md` (created atomically via temp file + `link()`), or update an existing decision's status in-place (`--status` / `--drop`). Runs `gitleaks` before writing and rejects on secret findings or scan errors (allows write with a warning if `gitleaks` is missing).
+
+**Options:**
+- `--why <text>`: Rationale for the decision (required when creating)
+- `--rejected <text>`: Rejected alternatives
+- `--area <name>`: Free-form area label (warns with existing areas if new)
+- `--paths <glob,...>`: Repo-relative path globs (repeatable or comma-separated) for `resume` T1 matching
+- `--supersedes <id,...>`: Existing decision ID(s) replaced by this decision
+- `--status <status>`: Initial status (`proposed` | `accepted`), or new status (`proposed` | `accepted` | `rejected`) when updating `<id>`
+- `--drop <id>`: Mark an existing decision as `rejected`
+- `--path <dir>`: Project directory (default: `.`)
+
+```bash
+llmyard decide "Use temp + link() for decision writes" --why "Avoids partial reads" --area storage
+llmyard decide --status accepted k7m2p9
+llmyard decide --drop k7m2p9
+```
+
+---
+
+### `llmyard decisions [--area <x>]`
+List recorded design decisions for the resolved project (active decisions by default; excludes `rejected` and decisions superseded by an `accepted` successor).
+
+**Options:**
+- `--area <name>`: Filter by area
+- `--all`: Include `rejected` and superseded decisions
+- `--full`: Include rationale, rejected alternatives, `paths`, and `origin_branch`
+- `--path <dir>`: Project directory (default: `.`)
+- `--json`: Output structured JSON
+
+```bash
+llmyard decisions
+llmyard decisions --area storage --full
+llmyard decisions --all --json
+```
+
+---
+
 ### `llmyard prune [<id> | --path <dir>]`
 Inspect `state/<id>/branches/*.md` and report orphaned branch handoffs (where no active local branch or worktree maps to `<branch-key>`). Defaults to dry-run; fails closed when a checkout is missing or unverifiable.
 

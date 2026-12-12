@@ -29,3 +29,7 @@ Verify `git -C <main> branch -a`, `git -C <main> worktree list`, and the branch 
 
 ## Guardrails
 - Clean up only the just-merged branch. Never delete the default branch or unrelated worktrees. Delete unmerged branches or dirty worktrees only with explicit approval.
+
+## Design Decisions
+- When a session agrees on a cross-session architectural or design choice, record it via `llmyard decide "<title>" --why "..."` (and before committing, check whether the diff implements a design choice that has not been recorded yet).
+- Handoff backstop: you can jot `- D: <title>` in the branch handoff; the next `llmyard resume` checks `decisions/` and surfaces any unrecorded `D:` lines so nothing is forgotten across providers or branches.

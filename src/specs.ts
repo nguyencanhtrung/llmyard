@@ -9,6 +9,11 @@ export const COMMAND_SPECS: Record<string, { flags: string[]; maxArgs: number }>
   sync: { flags: ["path", "dry-run"], maxArgs: 1 },
   resolve: { flags: ["path"], maxArgs: 1 },
   resume: { flags: ["path", "brief", "diff"], maxArgs: 0 },
+  decide: {
+    flags: ["path", "why", "rejected", "area", "paths", "supersedes", "status", "drop"],
+    maxArgs: 1,
+  },
+  decisions: { flags: ["path", "area", "all", "full"], maxArgs: 0 },
   prune: { flags: ["path", "older-than", "apply"], maxArgs: 1 },
   list: { flags: [], maxArgs: 0 },
   doctor: { flags: [], maxArgs: 0 },
