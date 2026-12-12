@@ -227,6 +227,11 @@ List attached projects.
 
 ${COMMON}`,
 
+  preflight: `Usage: llmyard preflight branch <issue> | pr <issue> <target> | merge <issue> <request>
+
+Check origin issue AC, proposed commits or independent review. Use numeric IDs.
+See docs/COMMANDS.md for the evidence and reviewer PASS format.
+${COMMON}`,
   doctor: `Usage: llmyard doctor
 
 Check the Yard for problems.

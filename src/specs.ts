@@ -16,6 +16,7 @@ export const COMMAND_SPECS: Record<string, { flags: string[]; maxArgs: number }>
   decisions: { flags: ["path", "area", "all", "full"], maxArgs: 0 },
   prune: { flags: ["path", "older-than", "apply"], maxArgs: 1 },
   list: { flags: [], maxArgs: 0 },
+  preflight: { flags: [], maxArgs: 3 },
   doctor: { flags: [], maxArgs: 0 },
 };
 

@@ -342,3 +342,13 @@ llmyard doctor
 ▸ Tools  git ✓  gitleaks ✓  wt ✓  llmtop ✓
 ▸ Findings (0)  none
 ```
+
+## Delivery preflight
+
+Run from the checkout. Each command reads Git and the host API and exits 1 on a failed or unavailable check. Use authenticated `gh` for github.com or `glab` for GitLab. Use a same-project source branch and numeric IDs. GitLab uses the origin hostname for the API. Fetch target history first if needed.
+
+1. Before branching for multi-file work run `llmyard preflight branch 16`. The project must have open issue #16 with a Markdown task list. Use one checkbox per criterion. All issue checkboxes count in document order.
+2. After an authorized push run `llmyard preflight pr 16 main`. The tree must be clean, the remote source must match HEAD and the proposed commits must change files relative to the merge base with main.
+3. In the request description include an unindented standalone `Closes #16` and one unindented evidence line per criterion, for example `AC 1: npm test passed the missing-issue case`. Complete each criterion and check it off on the issue and mirrored lists.
+4. Run `llmyard preflight merge 16 17` for request #17. Until review passes, the command reports the required line `PASS <source SHA> <target SHA> <digest>`. The digest covers the issue number, full issue body (including multiline criteria) and evidence. A reviewer independent of the implementation must verify the diff, tests and evidence, then submit that exact line as the entire GitHub approval review body or a GitLab MR note alongside their GitLab approval. A later FAIL verdict blocks the check.
+5. Rerun immediately before an authorized merge. Changes to either tip or the AC and evidence require fresh review. Check reviewer independence, evidence quality and unresolved findings manually. The command checks accounts and recorded verdicts, cannot prove who implemented a change, and does not install hooks or enforce server policy.

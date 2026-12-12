@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { preflight } from "./preflight.js";
 import { parseArgs } from "node:util";
 import {
   cmdAttach,
@@ -73,6 +74,7 @@ Usage:
   llmyard decisions [--area <x>] [--all] [--full] [--json]
   llmyard prune [<id> | --path <dir>] [--older-than <Nd>] [--apply]
   llmyard list
+  llmyard preflight branch <issue> | pr <issue> <target> | merge <issue> <request>
   llmyard doctor
 
 Output is human-readable text; add --json to any command for JSON.
@@ -643,6 +645,11 @@ function main(): void {
     }
     case "list": {
       emit(cmdList(yardDir), formatList);
+      return;
+    }
+    case "preflight": {
+      const result = preflight(positionals.slice(1));
+      emit(result, r => "PASS " + r.stage + " for issue #" + r.issue);
       return;
     }
     case "doctor": {
