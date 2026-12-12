@@ -1,6 +1,6 @@
 {
   "name": "llmyard",
-  "version": "0.2.6",
+  "version": "0.3.0",
   "type": "module",
   "description": "File-first, multi-project AI coding harness for Claude Code, Codex, Antigravity, and Markdown-aware coding agents.",
   "author": "Trung Nguyen",
