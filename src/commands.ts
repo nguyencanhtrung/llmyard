@@ -29,7 +29,9 @@ import {
   getLocalGitEmail,
   inspectGitRepo,
   inspectGitWorktreeState,
+  linkedWorktrees,
   listChangedFilesForBranch,
+  listIgnored,
   listLocalBranchMergeState,
   listLocalBranches,
   listWorktrees,
@@ -87,6 +89,7 @@ import {
   type SiblingWorktreeSummary,
   type SyncProjectReport,
   type SyncReport,
+  type SyncWorktreeReport,
   type YardConfig,
   type YardMutationResult,
 } from "./types.js";
@@ -1147,14 +1150,125 @@ export function cmdSync(
         }
       }
 
+      // Sync ignored, untracked entrypoints in existing linked Git worktrees.
+      const worktreeReports: SyncWorktreeReport[] = [];
+      if (gitInfo && !gitInfo.isLinkedWorktree && gitInfo.toplevel === projectAbs) {
+        for (const wt of linkedWorktrees(projectAbs)) {
+          const wtEps: SyncWorktreeReport["entrypoints"] = {};
+          let wtError: string | undefined;
+
+          try {
+            const wtEnabled = dedupeEntrypointPaths(wt.path, enabledFilenames);
+            const wtEnabledKeys = new Set(wtEnabled.map((ep) => ep.targetKey));
+            const wtDisabled = dedupeEntrypointPaths(wt.path, disabledFilenames).filter(
+              (ep) => !wtEnabledKeys.has(ep.targetKey),
+            );
+            const wtAll = [...wtEnabled, ...wtDisabled];
+            const wtGit = inspectGitRepo(wt.path);
+            const insideEnabled: typeof wtEnabled = [];
+            const insideDisabled: typeof wtDisabled = [];
+            for (const ep of wtAll) {
+              if (!isPathInside(ep.targetKey, wt.path)) {
+                if (wtEnabledKeys.has(ep.targetKey)) {
+                  wtEps[ep.filename] = inspectManagedBlock(ep.path) === "ok" ? "unchanged" : "skipped";
+                }
+                continue;
+              }
+              const rel = relative(wt.path, ep.targetKey);
+              const relSegments = rel.split(sep);
+              
+              if (
+                relSegments.includes(".git") ||
+                (wtGit &&
+                  (isPathInside(ep.targetKey, wtGit.gitDir) ||
+                    isPathInside(ep.targetKey, wtGit.commonDir)))
+              ) {
+                throw new Error(`Entrypoint ${ep.path} resolves inside Git internals (${ep.targetKey})`);
+              }
+              if (wtEnabledKeys.has(ep.targetKey)) insideEnabled.push(ep);
+              else insideDisabled.push(ep);
+            }
+
+            const insideRels = [...insideEnabled, ...insideDisabled].map((ep) =>
+              relative(wt.path, ep.targetKey),
+            );
+            const ignoredSet = listIgnored(wt.path, insideRels);
+            if (ignoredSet === null) {
+              throw new Error(`git check-ignore failed in worktree ${wt.path}`);
+            }
+
+            const ignoredEnabled = insideEnabled.filter((ep) => {
+              const rel = relative(wt.path, ep.targetKey);
+              return ignoredSet.has(rel) && readCommittedFile(wt.path, rel) === null;
+            });
+            const ignoredDisabled = insideDisabled.filter((ep) => {
+              const rel = relative(wt.path, ep.targetKey);
+              return ignoredSet.has(rel) && readCommittedFile(wt.path, rel) === null;
+            });
+
+            for (const ep of ignoredEnabled) {
+              const state = inspectManagedBlock(ep.path);
+              if (state === "duplicate" || state === "malformed") {
+                throw new Error(`Cannot update ${ep.path}: managed block is ${state}`);
+              }
+            }
+            for (const ep of ignoredDisabled) {
+              if (inspectManagedBlock(ep.path) === "malformed") {
+                throw new Error(`Cannot update ${ep.path}: managed block is malformed`);
+              }
+            }
+
+            for (const ep of ignoredEnabled) {
+              if (dryRun) {
+                const preview = previewManagedBlockUpsert(ep.path);
+                wtEps[ep.filename] =
+                  preview === "create" ? "created" : preview === "update" ? "updated" : "unchanged";
+              } else {
+                wtEps[ep.filename] = upsertManagedBlock(ep.path);
+              }
+            }
+            for (const ep of ignoredDisabled) {
+              const kind = previewManagedBlockRemoval(ep.path);
+              if (kind === "none") continue;
+              if (!dryRun) removeManagedBlock(ep.path);
+              wtEps[ep.filename] = kind === "delete" ? "deleted" : "edited";
+            }
+          } catch (err) {
+            wtError = err instanceof Error ? err.message : String(err);
+          }
+
+          if (wtError) {
+            worktreeReports.push({
+              path: wt.path,
+              branch: wt.branch,
+              status: "error",
+              error: wtError,
+              entrypoints: wtEps,
+            });
+          } else if (Object.keys(wtEps).length > 0) {
+            const wtChanged = Object.values(wtEps).some(
+              (s) => s !== "unchanged" && s !== "skipped",
+            );
+            worktreeReports.push({
+              path: wt.path,
+              branch: wt.branch,
+              status: wtChanged ? "synced" : "unchanged",
+              entrypoints: wtEps,
+            });
+          }
+        }
+      }
+
       const anyEpChanged = Object.values(entrypoints).some((s) => s !== "unchanged");
+      const anyWtChanged = worktreeReports.some((w) => w.status === "synced");
       results.push({
         id: project.id,
         path: projectAbs,
-        status: anyEpChanged || gitEmailStatus === "updated" ? "synced" : "unchanged",
+        status: anyEpChanged || anyWtChanged || gitEmailStatus === "updated" ? "synced" : "unchanged",
         entrypoints,
         git_email: gitEmailStatus,
         resolved_email: resolved.email,
+        ...(worktreeReports.length > 0 ? { worktrees: worktreeReports } : {}),
       });
     } catch (err) {
       results.push({
@@ -1172,7 +1286,7 @@ export function cmdSync(
   return {
     yard: canonicalPath(yardDir),
     dry_run: dryRun,
-    ok: results.every((r) => r.status !== "error"),
+    ok: results.every((r) => r.status !== "error" && !(r.worktrees ?? []).some((w) => w.status === "error")),
     projects: results,
   };
 }
@@ -1316,6 +1430,10 @@ export interface DetachResult {
   removed_blocks: string[];
   /** Subset of removed_blocks whose file was (or would be) deleted because nothing else remained. */
   deleted_files: string[];
+  /** Linked worktrees where ignored entrypoint blocks were (or would be) removed. */
+  worktrees_removed_blocks?: Array<{ path: string; removed: string[] }>;
+  /** Linked worktrees skipped (untouched) because they could not be inspected safely. */
+  worktrees_skipped?: Array<{ path: string; reason: string }>;
   state_preserved: string | null;
   state_archived?: string | null;
 }
@@ -1366,6 +1484,42 @@ export function cmdDetach(
     }
   }
 
+  // Plan linked-worktree cleanup BEFORE any write so a bad worktree can never leave detach half-done.
+  const wtPlans: Array<{ path: string; targets: typeof insideTargets }> = [];
+  const worktreesSkipped: Array<{ path: string; reason: string }> = [];
+  if (projectIsDir) {
+    const gitInfo = inspectGitRepo(projectAbs);
+    if (gitInfo && !gitInfo.isLinkedWorktree && gitInfo.toplevel === projectAbs) {
+      for (const wt of linkedWorktrees(projectAbs)) {
+        try {
+          const wtInside = dedupeEntrypointPaths(wt.path, candidateFiles).filter((ep) =>
+            isPathInside(ep.targetKey, wt.path),
+          );
+          const rels = wtInside.map((ep) => relative(wt.path, ep.targetKey));
+          const ignoredSet = listIgnored(wt.path, rels);
+          if (ignoredSet === null) {
+            worktreesSkipped.push({ path: wt.path, reason: "git check-ignore failed" });
+            continue;
+          }
+          const targets = wtInside.filter((ep) => {
+            const rel = relative(wt.path, ep.targetKey);
+            return ignoredSet.has(rel) && readCommittedFile(wt.path, rel) === null;
+          });
+          if (targets.some((ep) => inspectManagedBlock(ep.path) === "malformed")) {
+            worktreesSkipped.push({ path: wt.path, reason: "malformed managed block" });
+            continue;
+          }
+          wtPlans.push({ path: wt.path, targets });
+        } catch (err) {
+          worktreesSkipped.push({
+            path: wt.path,
+            reason: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+  }
+
   const removedBlocks: string[] = [];
   const deletedFiles: string[] = [];
   for (const ep of insideTargets) {
@@ -1374,6 +1528,20 @@ export function cmdDetach(
     if (!dryRun) removeManagedBlock(ep.path);
     removedBlocks.push(ep.filename);
     if (kind === "delete") deletedFiles.push(ep.filename);
+  }
+
+  const worktreesRemovedBlocks: Array<{ path: string; removed: string[] }> = [];
+  for (const plan of wtPlans) {
+    const wtRemoved: string[] = [];
+    for (const ep of plan.targets) {
+      const kind = previewManagedBlockRemoval(ep.path);
+      if (kind === "none") continue;
+      if (!dryRun) removeManagedBlock(ep.path);
+      wtRemoved.push(ep.filename);
+    }
+    if (wtRemoved.length > 0) {
+      worktreesRemovedBlocks.push({ path: plan.path, removed: wtRemoved });
+    }
   }
 
   if (!dryRun) {
@@ -1398,6 +1566,8 @@ export function cmdDetach(
       dry_run: dryRun,
       removed_blocks: removedBlocks,
       deleted_files: deletedFiles,
+      ...(worktreesRemovedBlocks.length > 0 ? { worktrees_removed_blocks: worktreesRemovedBlocks } : {}),
+      ...(worktreesSkipped.length > 0 ? { worktrees_skipped: worktreesSkipped } : {}),
       state_preserved: null,
       state_archived: archivePath,
     };
@@ -1409,6 +1579,8 @@ export function cmdDetach(
     dry_run: dryRun,
     removed_blocks: removedBlocks,
     deleted_files: deletedFiles,
+    ...(worktreesRemovedBlocks.length > 0 ? { worktrees_removed_blocks: worktreesRemovedBlocks } : {}),
+    ...(worktreesSkipped.length > 0 ? { worktrees_skipped: worktreesSkipped } : {}),
     state_preserved: stateDir,
   };
 }
@@ -1859,25 +2031,88 @@ export function cmdDoctor(yardDir: string, opts: { rawYard?: string } = {}): Doc
     }
 
     if (gitInfo && gitInfo.headSha !== null) {
-      const uncommitted: Array<{ filename: string; path: string; rel: string }> = [];
-      for (const ep of dedupeEntrypointPaths(resolved.path, entrypoints)) {
-        if (!isPathInside(ep.targetKey, resolved.path)) continue;
-        const relPath = relative(resolved.path, ep.targetKey);
+      const candidateEps = dedupeEntrypointPaths(resolved.path, entrypoints).filter((ep) =>
+        isPathInside(ep.targetKey, resolved.path),
+      );
+      const relPaths = candidateEps.map((ep) => relative(resolved.path, ep.targetKey));
+      const ignoredMain = listIgnored(resolved.path, relPaths);
+
+      const trackedUncommitted: Array<{ filename: string; path: string; rel: string }> = [];
+      const untrackedUnignored: Array<{ filename: string; path: string; rel: string }> = [];
+      for (let i = 0; i < candidateEps.length; i++) {
+        const ep = candidateEps[i]!;
+        const relPath = relPaths[i]!;
         const committed = readCommittedFile(resolved.path, relPath);
-        if (!committed || !committed.includes(MANAGED_BLOCK_START)) {
-          uncommitted.push({ filename: ep.filename, path: ep.path, rel: relPath });
+        if (committed !== null) {
+          if (!committed.includes(MANAGED_BLOCK_START)) {
+            trackedUncommitted.push({ filename: ep.filename, path: ep.path, rel: relPath });
+          }
+          continue;
         }
+        // Suppress only when untracked AND explicitly listed by git check-ignore (never on check-ignore error).
+        if (ignoredMain !== null && ignoredMain.has(relPath)) {
+          continue;
+        }
+        untrackedUnignored.push({ filename: ep.filename, path: ep.path, rel: relPath });
       }
-      if (uncommitted.length > 0) {
-        const g = `git -C ${shq(resolved.path)}`;
-        const files = uncommitted.map((u) => shq(u.rel)).join(" ");
+
+      if (trackedUncommitted.length > 0) {
         findings.push({
           code: "managed_block_uncommitted",
           severity: "warning",
-          message: `Project "${project.id}" entrypoint ${uncommitted.map((u) => u.filename).join(", ")} managed block is missing from committed HEAD`,
-          target: uncommitted[0]!.path,
+          message: `Project "${project.id}" tracked entrypoint ${trackedUncommitted.map((u) => u.filename).join(", ")} is missing the llmyard block in committed HEAD`,
+          target: trackedUncommitted[0]!.path,
+          fix: `commit the updated ${trackedUncommitted.map((u) => u.filename).join(", ")} if shared, or keep it local (worktrees won't receive it; Codex needs ~/.codex/AGENTS.md)`,
+        });
+      }
+      if (untrackedUnignored.length > 0) {
+        const g = `git -C ${shq(resolved.path)}`;
+        const files = untrackedUnignored.map((u) => shq(u.rel)).join(" ");
+        const excludeCmd = `printf '%s\\n' ${untrackedUnignored.map((u) => shq(u.rel)).join(" ")} >> ${shq(join(gitInfo.commonDir, "info", "exclude"))}`;
+        findings.push({
+          code: "managed_block_uncommitted",
+          severity: "warning",
+          message: `Project "${project.id}" entrypoint ${untrackedUnignored.map((u) => u.filename).join(", ")} managed block is missing from committed HEAD`,
+          target: untrackedUnignored[0]!.path,
           // `commit -- <files>` (--only) so other staged files are not swept in.
-          fix: `llmyard sync ${shq(project.id)}${yf} && ${g} add ${files} && ${g} commit -m "chore: add llmyard block" -- ${files}`,
+          fix: `llmyard sync ${shq(project.id)}${yf} && ${g} add ${files} && ${g} commit -m "chore: add llmyard block" -- ${files} (or for shared repos: ${excludeCmd})`,
+        });
+      }
+
+      // Check linked worktrees for ignored entrypoints missing the managed block.
+      const missingWorktrees: string[] = [];
+      for (const wt of linkedWorktrees(resolved.path)) {
+        try {
+          const wtEps = dedupeEntrypointPaths(wt.path, entrypoints).filter((ep) =>
+            isPathInside(ep.targetKey, wt.path),
+          );
+          const wtRels = wtEps.map((ep) => relative(wt.path, ep.targetKey));
+          const wtIgnored = listIgnored(wt.path, wtRels);
+          if (wtIgnored === null) continue;
+          let wtMissing = false;
+          for (let i = 0; i < wtEps.length; i++) {
+            const ep = wtEps[i]!;
+            const relPath = wtRels[i]!;
+            if (!wtIgnored.has(relPath) || readCommittedFile(wt.path, relPath) !== null) continue;
+            if (inspectManagedBlock(ep.path) !== "ok") {
+              wtMissing = true;
+              break;
+            }
+          }
+          if (wtMissing) {
+            missingWorktrees.push(wt.path);
+          }
+        } catch {
+          // one unreadable worktree must not abort doctor
+        }
+      }
+      if (missingWorktrees.length > 0) {
+        findings.push({
+          code: "managed_block_worktree_missing",
+          severity: "warning",
+          message: `Project "${project.id}" ignored entrypoint block missing in linked worktree(s): ${missingWorktrees.join(", ")}`,
+          target: missingWorktrees[0],
+          fix: `llmyard sync ${shq(project.id)}${yf}`,
         });
       }
     }
@@ -2414,6 +2649,33 @@ export function cmdResume(yardDir: string, opts: ResumeOptions): ResumeReport {
       ? GATE_MESSAGE
       : null;
 
+  let worktreeEntrypointWarning: string | null = null;
+  if (resolved && gitInfo?.isLinkedWorktree) {
+    try {
+      const enabledFiles = getEnabledEntrypoints(loadYard(yardDir).config);
+      const wtEps = dedupeEntrypointPaths(gitInfo.toplevel, enabledFiles).filter((ep) =>
+        isPathInside(ep.targetKey, gitInfo.toplevel),
+      );
+      const wtRels = wtEps.map((ep) => relative(gitInfo.toplevel, ep.targetKey));
+      const wtIgnored = listIgnored(gitInfo.toplevel, wtRels);
+      if (wtIgnored !== null) {
+        const missing = wtEps.some((ep, i) => {
+          const relPath = wtRels[i]!;
+          return (
+            wtIgnored.has(relPath) &&
+            readCommittedFile(gitInfo.toplevel, relPath) === null &&
+            inspectManagedBlock(ep.path) !== "ok"
+          );
+        });
+        if (missing) {
+          worktreeEntrypointWarning = `ignored entrypoint block missing in this worktree (run: llmyard sync ${shq(resolved.id)})`;
+        }
+      }
+    } catch {
+      // resume must stay fail-soft and read-only
+    }
+  }
+
   const report: ResumeReport = {
     cwd,
     resolved,
@@ -2424,6 +2686,7 @@ export function cmdResume(yardDir: string, opts: ResumeOptions): ResumeReport {
     must: gatherMust(resolved),
     decisions,
     gate,
+    ...(worktreeEntrypointWarning ? { worktree_entrypoint_warning: worktreeEntrypointWarning } : {}),
     handoff,
     git,
     sibling_worktrees: siblingWorktrees,
@@ -2501,6 +2764,9 @@ export function formatResumeMarkdown(report: ResumeReport, brief: boolean): stri
   }
 
   if (report.gate) out.push(`- gate: ${report.gate}`);
+  if (report.worktree_entrypoint_warning) {
+    out.push(`- warn: ${report.worktree_entrypoint_warning}`);
+  }
 
   if (report.redaction.status !== "clean") {
     out.push(`- redaction: ${report.redaction.status} (${report.redaction.reason ?? "redacted"})`);

@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -252,6 +252,48 @@ export function listWorktrees(repoDir: string): GitWorktreeEntry[] | null {
   const out = runGitOptional(repoDir, ["worktree", "list", "--porcelain"]);
   if (out === null) return null;
   return parseWorktreeList(out);
+}
+
+/**
+ * List existing linked Git worktrees for a project's main checkout
+ * (excludes main checkout, deleted/prunable paths, and bare entries).
+ */
+export function linkedWorktrees(projectAbs: string): GitWorktreeEntry[] {
+  const all = listWorktrees(projectAbs) ?? [];
+  const real = (p: string): string => {
+    try {
+      return existsSync(p) ? realpathSync(p) : resolve(p);
+    } catch {
+      return resolve(p);
+    }
+  };
+  const mainReal = real(projectAbs);
+  return all.filter(
+    (wt) => real(wt.path) !== mainReal && existsSync(wt.path) && existsSync(join(wt.path, ".git")),
+  );
+}
+
+/**
+ * Check which repo-relative paths are ignored by Git in `dir` (via `git check-ignore`).
+ * Returns a Set of ignored paths (exit 0 or empty for exit 1), or `null` on Git/OS error.
+ */
+export function listIgnored(dir: string, rels: string[]): Set<string> | null {
+  if (rels.length === 0) return new Set();
+  const res = spawnSync("git", ["-c", "core.quotepath=off", "check-ignore", "--", ...rels], {
+    cwd: dir,
+    env: cleanGitEnv(),
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  if (res.error) return null;
+  if (res.status === 0) {
+    const out = res.stdout ?? "";
+    return new Set(out.split(/\r?\n/).filter((p) => p.length > 0));
+  }
+  if (res.status === 1) {
+    return new Set();
+  }
+  return null;
 }
 
 /** List local branch names in a Git repository (null on Git/OS error). */

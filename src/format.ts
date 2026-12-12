@@ -271,6 +271,16 @@ export function formatSync(r: SyncReport): string {
           : dim(`unchanged (${p.resolved_email})`);
       lines.push(`${dim("git email")}    ${emailLabel}`);
     }
+    for (const wt of p.worktrees ?? []) {
+      if (wt.status === "error") {
+        lines.push(`${dim("worktree")}     ${path(wt.path)}  ${bad("error")}  ${bad(wt.error ?? "unknown error")}`);
+      } else {
+        const wtEps = Object.entries(wt.entrypoints)
+          .map(([file, stLabel]) => `${file} ${dim(`(${dry ? (DRY_EP_LABELS[stLabel] ?? stLabel) : stLabel})`)}`)
+          .join(dim(", "));
+        lines.push(`${dim("worktree")}     ${path(wt.path)}  ${wtEps}`);
+      }
+    }
     return lines;
   });
 
@@ -290,6 +300,7 @@ export function formatDetach(r: {
   dry_run?: boolean;
   removed_blocks: string[];
   deleted_files?: string[];
+  worktrees_removed_blocks?: Array<{ path: string; removed: string[] }>;
   state_preserved: string | null;
   state_archived?: string | null;
 }): string {
@@ -297,6 +308,9 @@ export function formatDetach(r: {
   const dry = Boolean(r.dry_run);
   const files = r.removed_blocks.map(
     (f) => `${dim(deleted.has(f) ? (dry ? "would delete" : "deleted") : dry ? "would edit" : "edited")}  ${f}`,
+  );
+  const wtLines = (r.worktrees_removed_blocks ?? []).map(
+    (w) => `${dim(dry ? "would clean worktree" : "cleaned worktree")}  ${path(w.path)} (${w.removed.join(", ")})`,
   );
   const stateLine =
     r.state_preserved !== null
@@ -308,6 +322,7 @@ export function formatDetach(r: {
     done(`${dry ? "Would detach" : "Detached"} ${id(r.id)}${dry ? " " + dim("(dry-run, nothing changed)") : ""}`),
     ...tree([
       ...files.map((x) => [x]),
+      ...wtLines.map((x) => [x]),
       [`${dim("git email")}  left unchanged`],
       stateLine,
     ]),

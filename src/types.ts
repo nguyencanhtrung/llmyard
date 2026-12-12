@@ -199,6 +199,7 @@ export interface ResumeReport {
   must: Array<{ file: string; lines: string[]; has_must: boolean; truncated: boolean }>;
   decisions: DecisionResumeSummary | null;
   gate: string | null;
+  worktree_entrypoint_warning?: string | null;
   handoff: HandoffInfo;
   git: GitWorktreeState | null;
   sibling_worktrees: SiblingWorktreeSummary[];
@@ -286,6 +287,14 @@ export interface YardMutationResult {
   providers_changed: boolean;
 }
 
+export interface SyncWorktreeReport {
+  path: string;
+  branch: string | null;
+  status: "synced" | "unchanged" | "error";
+  error?: string;
+  entrypoints: Record<string, "created" | "updated" | "unchanged" | "edited" | "deleted" | "skipped">;
+}
+
 export interface SyncProjectReport {
   id: string;
   path: string;
@@ -294,6 +303,7 @@ export interface SyncProjectReport {
   entrypoints: Record<string, "created" | "updated" | "unchanged" | "edited" | "deleted">;
   git_email: "updated" | "unchanged" | "skipped";
   resolved_email: string | null;
+  worktrees?: SyncWorktreeReport[];
 }
 
 export interface SyncReport {
