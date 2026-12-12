@@ -189,7 +189,7 @@ llmyard project mv my-app --path /new/location/my-app
 ---
 
 ### `llmyard sync [<id> | --path <dir>]`
-Sync enabled/disabled provider managed blocks (`<!-- llmyard:start/end -->`) and `git config --local user.email` across all attached repositories (or one project by `<id>` or `--path <dir>`). Safely skips disabled entrypoints whose symlink target is shared with an enabled provider (e.g., `CLAUDE.md -> AGENTS.md`). Isolates errors per repo and exits `1` if any repo failed.
+Sync enabled/disabled provider managed blocks (`<!-- llmyard:start/end -->`) and `git config --local user.email` across all attached repositories (or one project by `<id>` or `--path <dir>`). Safely skips disabled entrypoints whose symlink target is shared with an enabled provider (e.g., `CLAUDE.md -> AGENTS.md`). For linked Git worktrees, `sync` also updates entrypoints that are untracked and ignored by Git (via `.git/info/exclude` or `.gitignore`), never touching tracked files or writing through symlinks pointing outside the worktree. Isolates errors per repo and worktree and exits `1` if any failed.
 
 **Options:**
 - `--path <dir>`: Target a single project by directory/worktree path
@@ -204,7 +204,7 @@ llmyard sync my-app
 ---
 
 ### `llmyard detach <id|root-path>`
-Remove managed blocks and the project's entry in `yard.yaml` while preserving `state/<id>/` (or archiving it to `state/.archive/<id>-<timestamp>/` with `--archive`). The argument must be a registered project id or a path that canonically equals a registered project's root; a path inside a project is rejected (`Path is inside project "<id>"; pass "<id>" or its root path`). The output lists each entrypoint file it edited (block removed, other content kept) or deleted (nothing else remained), and states that the repo-local git `user.email` was left unchanged (JSON: `removed_blocks`, `deleted_files`, `state_preserved`, `state_archived`).
+Remove managed blocks and the project's entry in `yard.yaml` while preserving `state/<id>/` (or archiving it to `state/.archive/<id>-<timestamp>/` with `--archive`). The argument must be a registered project id or a path that canonically equals a registered project's root; a path inside a project is rejected (`Path is inside project "<id>"; pass "<id>" or its root path`). Also removes managed blocks from ignored, untracked entrypoints in linked Git worktrees (`worktrees_removed_blocks`). The output lists each entrypoint file it edited (block removed, other content kept) or deleted (nothing else remained), and states that the repo-local git `user.email` was left unchanged (JSON: `removed_blocks`, `deleted_files`, `worktrees_removed_blocks`, `state_preserved`, `state_archived`).
 
 **Options:**
 - `--dry-run`: Report what would be edited, deleted, or archived; changes nothing

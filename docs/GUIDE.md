@@ -74,6 +74,25 @@ Use `llmyard project set <id|path> ...` (or re-run `llmyard attach <path> ...`) 
 
 Commit the updated `CLAUDE.md` and `AGENTS.md` managed blocks (`<!-- llmyard:start/end -->`) to your default branch so every future branch and Git worktree inherits them automatically.
 
+### Shared repositories (entrypoints not committed)
+
+If you cannot commit `CLAUDE.md` or `AGENTS.md` to a shared team repository:
+
+1. **Hide them locally in `$GIT_COMMON_DIR/info/exclude`** (shared across the main checkout and all linked worktrees without touching `.gitignore`):
+   ```bash
+   printf 'AGENTS.md\nCLAUDE.md\n' >> "$(git rev-parse --git-common-dir)/info/exclude"
+   ```
+2. **Sync linked worktrees:** `llmyard sync` automatically upserts managed blocks onto ignored, untracked entrypoints in existing linked worktrees (and `llmyard doctor` suppresses `managed_block_uncommitted` for ignored untracked entrypoints while checking worktrees for `managed_block_worktree_missing`).
+3. **Auto-sync new worktrees:** Add a local `post-checkout` hook in `$(git rev-parse --git-common-dir)/hooks/post-checkout` (`chmod +x`):
+   ```sh
+   #!/bin/sh
+   command -v llmyard >/dev/null && llmyard sync --path . >/dev/null 2>&1 || true
+   ```
+   *(If the team repo overrides `core.hooksPath`, e.g., Husky/Lefthook, add the same command to your personal `~/.config/worktrunk/config.toml` `post-create` hook instead of committing `.config/wt.toml`.)*
+4. **Caveats:**
+   - `git clean -X` / `-x` deletes ignored files (including any local notes inside them); re-run `llmyard sync` to restore the managed block.
+   - Claude Code and Antigravity receive `llmyard resume` via their global `SessionStart` hooks in every worktree; **Codex** relies on `AGENTS.md` in the worktree (or an optional global fallback in `~/.codex/AGENTS.md`).
+
 ---
 
 ## 4. Daily Workflow Across Providers
