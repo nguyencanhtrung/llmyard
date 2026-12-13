@@ -103,7 +103,7 @@ test("init, attach, resolve (id, path, worktree), list, doctor, and detach by pa
 
     const init1 = runCli(["init", yardDir]);
     assert.equal(init1.status, 0);
-    for (const ruleName of ["base.md", "git-workflow.md", "evidence.md", "verification.md", "review.md", "release.md"]) {
+    for (const ruleName of ["base.md", "git-workflow.md", "evidence.md", "verification.md", "review.md", "release.md", "frontend.md"]) {
       assert.ok(existsSync(join(yardDir, "rules", ruleName)), `missing starter rule ${ruleName}`);
     }
 
