@@ -1,7 +1,7 @@
 # Frontend Interaction Design
 
 ## Must
-- For state, async or module-boundary changes: name each state's owner and lifetime; model only states and transitions the UI renders consistently.
+- For state, async or module-boundary changes: name each state's owner and lifetime; model valid states and transitions, no combos the UI can't render.
 - Define behavior for concurrent, cancelled, stale (out-of-order) and failed requests; verify one realistic failure or late response.
 
 ## Structure
