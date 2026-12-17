@@ -20,14 +20,14 @@
 5. Write the reviewer context file (outside the checkout): issue and ACs, decisions source (ADR, else `CONTEXT.md`/handoff), evidence, deferred findings. Update it when decisions change.
 
 ## B. Each round
-1. **Brief:** a host file outside the checkout naming the issue, the decisions source, out-of-scope items, the findings to fix (latest `verdict.md`, or `final-<n>/verdict.md` after a final FAIL), and the required report (design decisions, a failing-then-passing test per fixed blocker/major, pass/fail of repo checks). It forbids state-writing `llmyard` commands and handoff edits, holds no secrets and stays well under 128 KiB.
+1. **Brief:** a host file outside the checkout naming the issue, the decisions source, out-of-scope items, the findings to fix (latest `verdict.md`, or `final-<n>/verdict.md` after a final FAIL, plus minors still open from earlier verdicts, tracked in the A5 context file), and the required report (design decisions, a failing-then-passing test per fixed blocker/major, pass/fail of repo checks). It forbids state-writing `llmyard` commands and handoff edits, holds no secrets and stays well under 128 KiB.
 2. **R1:** `agy-fleet round …`. Check in this order:
    - `STOP:` on stdout (exit 3) → Must 3;
    - exit 0 → step 3;
    - exit 130 → interrupted, not a failed round;
    - `step=setup`, any `--mark-reviewed` failure, or an argument error → tool error, not a round; fix it;
    - any other `step=` → failed round: read `summary.json`, fix a host-side cause, re-run (it retries as `<id>-r<N>b`).
-   After a non-zero exit where the coder was launched (`summary.json` has an `idle_check` step), before re-running or pausing, confirm `idle_check` passed; else restart the slot (`agy-fleet down <slot>` then `up <slot>`) or ask the owner.
+   After a non-zero exit where the coder was launched (`summary.json` has an `idle_check` step) or `summary.json` is missing, before re-running or pausing, confirm `idle_check` passed (or `docker top` shows only `sleep infinity`); else restart the slot (`agy-fleet down <slot>` then `up <slot>`) or ask the owner.
 3. **R2:** `agy-fleet review …` (it records the verdict and marks the round reviewed). 0 PASS → C (fix minors in another round first, or defer them to a tracked issue). 1 FAIL → next round with its findings. 2 tool error: "nothing to review" after a passed round means the coder changed nothing — count it as a failed round and tell the owner if it repeats.
 4. Never run `round --mark-reviewed` without the owner's OK: it skips the review and the stop counting.
 
