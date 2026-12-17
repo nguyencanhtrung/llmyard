@@ -28,7 +28,7 @@ Every command accepts only the flags and positional arguments listed under it, p
 ## Commands
 
 ### `llmyard init [dir]`
-Create `<yard>/yard.yaml`, 8 starter rules (`base`, `git-workflow`, `evidence`, `verification`, `review`, `release`, `frontend`, `orchestration`), and `state/`. Safe to re-run (only creates missing files).
+Create `<yard>/yard.yaml`, 9 starter rules (`base`, `git-workflow`, `evidence`, `verification`, `review`, `release`, `frontend`, `orchestration`, `docs`), and `state/`. Safe to re-run (only creates missing files).
 
 ```bash
 llmyard init
