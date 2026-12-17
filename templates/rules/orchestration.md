@@ -45,7 +45,7 @@
 ## Reference
 - **R1:** `agy-fleet round <slot> --issue <id> --worktree <wt> --brief <file> --reports <dir> --timeout 3600 -- --model gemini-4-hydrogen-medium --dangerously-skip-permissions` (`--fresh` for a new conversation when context exceeds ~60% or R1 asks for it).
 - **R2:** `agy-fleet review --issue <id> --worktree <wt> --reports <dir> --context <file>` (add `--final` at C1). Exit 0 PASS, 1 FAIL, 2 tool error, 3 STOP, 130 interrupted.
-- Report files, stop rules and `verify` guarantees/known limits: agy-fleet README ("Orchestrated rounds", "Slot Readiness Details").
+- Report files, stop rules and `verify` guarantees/known limits: agy-fleet `docs/orchestrated-rounds.md` and `docs/security.md`.
 
 ## Changing this rule
 Owner approval after an independent review.
