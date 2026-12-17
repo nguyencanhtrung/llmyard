@@ -17,7 +17,7 @@
 2. Pick a slot from `agy-fleet status --json` that is `running`, `logged_in: true` and `target == "-"` (1 slot = 1 worktree = 1 issue). None free → ask the owner; never fall back to `agy` on the host.
 3. If the slot home ever held Git, SSH or host credentials (not the `agy` login), ask the owner to reset it (`agy-fleet rm <slot> --purge` also deletes the slot's login; the owner runs `up` and `login` in a terminal), then A2 again. On an issue's first assignment the worktree must be clean with no commits ahead of the target (reviews diff from round 1); resuming paused work reuses the same worktree, `--issue` and `--reports` (`--fresh` if the slot changed). Then `agy-fleet assign <slot> <wt>`; if `status --json` already shows this worktree as a slot's target, keep that slot and go to A4. Pick another slot only when the slot itself is taken; fix a worktree error first.
 4. `agy-fleet verify <slot> --worktree <wt>` must exit 0, else do not launch; fix the assignment or report to the owner. (`round` re-runs it every round.)
-5. Write the reviewer context file (outside the checkout): issue and ACs, decisions source (ADR, else `CONTEXT.md`/handoff), evidence, deferred findings. Update it when decisions change.
+5. Write the reviewer context file (outside the checkout): issue and ACs, the Severity definition below, decisions source (ADR, else `CONTEXT.md`/handoff), evidence, deferred findings. Update it when decisions change.
 
 ## B. Each round
 1. **Brief:** a host file outside the checkout naming the issue, the decisions source, out-of-scope items, the findings to fix (latest `verdict.md`, or `final-<n>/verdict.md` after a final FAIL, plus minors still open from earlier verdicts, tracked in the A5 context file), and the required report (design decisions, a failing-then-passing test per fixed blocker/major, pass/fail of repo checks). It forbids state-writing `llmyard` commands and handoff edits, holds no secrets and stays well under 128 KiB.
@@ -26,7 +26,7 @@
    - exit 0 → step 3;
    - exit 130 → interrupted, not a failed round;
    - `step=setup`, any `--mark-reviewed` failure, or an argument error → tool error, not a round; fix it;
-   - any other `step=` → failed round: read `summary.json`, fix a host-side cause, re-run (it retries as `<id>-r<N>b`).
+   - any other `step=` → failed round: read `summary.json`, fix a host-side cause, re-run (it retries as `<id>-r<N>b`; add `--fresh` if no earlier round in `state.json` has a `conversation_id`).
    After a non-zero exit where the coder was launched (`summary.json` has an `idle_check` step) or `summary.json` is missing, before re-running or pausing, confirm `idle_check` passed (or `docker top` shows only `sleep infinity`); else restart the slot (`agy-fleet down <slot>` then `up <slot>`) or ask the owner.
 3. **R2:** `agy-fleet review …` (it records the verdict and marks the round reviewed). 0 PASS → C (fix minors in another round first, or defer them to a tracked issue). 1 FAIL → next round with its findings. 2 tool error: "nothing to review" after a passed round means the coder changed nothing — count it as a failed round and tell the owner if it repeats.
 4. Never run `round --mark-reviewed` without the owner's OK: it skips the review and the stop counting.
