@@ -36,7 +36,7 @@
 
 ## C. Finish
 1. `agy-fleet review … --final`. FAIL → back to B with its findings in the brief and context file; a second `--final` FAIL → ask the owner.
-2. Only after it PASSes: rerun the repo checks on the host, then commit, push and open the PR within the owner's authorization; post the `Independent review: PASS …` line from `llmyard preflight merge` only if the committed tree equals the reviewed one. A host check failure or any later change → back to B, then a new `--final`.
+2. Only after it PASSes: rerun the repo checks on the host, then commit, push and open the PR within the owner's authorization; post the `Independent review: PASS …` line from `llmyard preflight merge` only if the committed tree equals the reviewed one (`git rev-parse HEAD^{tree}` = `prev_tree` in `<reports>/<id>/state.json`). A host check failure or any later change → back to B, then a new `--final`.
 3. Merge or pause: close the agent sessions and any pane/tab used; `agy-fleet release <slot> --expect-worktree <wt>` must exit 0 (on `step=sync` resolve the collision or run `agy-fleet unassign <slot> --expect-worktree <wt>` until it exits 0) before removing anything; remove root-owned build output with a container; after a merge remove the worktree and branch per `git-workflow.md`; keep paused work, and get explicit owner approval before deleting any unmerged or dirty branch or worktree.
 
 ## Parallel issues
