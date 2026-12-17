@@ -32,7 +32,7 @@
 4. Never run `round --mark-reviewed` without the owner's OK: it skips the review and the stop counting.
 
 ## Severity
-- Blocker/major = wrong behavior, data loss, security, or a broken API/schema/migration contract, with a concrete repro or failing test (reviewer describes it; orchestrator or coder confirms — tell the owner if a counted blocker/major does not hold). Everything else is minor. Before merge every minor is fixed or deferred to a tracked follow-up issue; a deferred minor counts as resolved for the merge stamp.
+- Blocker/major = wrong behavior, data loss, security, or a broken API/schema/migration contract, with a concrete repro or failing test (reviewer describes it; the orchestrator confirms by reading only, the coder runs any repro in the slot — tell the owner if a counted blocker/major does not hold). Everything else is minor. Before merge every minor is fixed or deferred to a tracked follow-up issue; a deferred minor counts as resolved for the merge stamp.
 
 ## C. Finish
 1. `agy-fleet review … --final`. FAIL → back to B with its findings in the brief and context file; a second `--final` FAIL → ask the owner.
