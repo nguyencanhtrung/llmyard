@@ -15,7 +15,7 @@
 ## A. Once per issue
 1. Split first if the change exceeds ~3k lines or ~25 files.
 2. Pick a slot from `agy-fleet status --json` that is `running`, `logged_in: true` and `target == "-"` (1 slot = 1 worktree = 1 issue). None free → ask the owner; never fall back to `agy` on the host.
-3. If the slot home ever held credentials (tokens, Git, SSH), reset it first; then `agy-fleet assign <slot> <wt>` (on rejection pick another slot).
+3. If the slot home ever held Git, SSH or host credentials (not the `agy` login), reset it first (`agy-fleet rm <slot> --purge`, `up <slot>`, `login <slot>`, then A2 again); then `agy-fleet assign <slot> <wt>` (on rejection pick another slot).
 4. `agy-fleet verify <slot> --worktree <wt>` must exit 0, else do not launch; fix the assignment or report to the owner. (`round` re-runs it every round.)
 5. Write the reviewer context file (outside the checkout): issue and ACs, decisions source (ADR, else `CONTEXT.md`/handoff), evidence, deferred findings. Update it when decisions change.
 
