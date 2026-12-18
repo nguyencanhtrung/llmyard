@@ -2,7 +2,7 @@
 
 ## Must
 - Writing or asked to restructure a README: read this file first; README = value, key features, shortest quickstart, links; detail goes in `docs/`.
-- New user-visible feature or limit: one README bullet; options, flags, edge cases: `docs/`, per this file. Keep README translations and links in step.
+- Key new feature or limit: one README bullet; smaller ones, options, flags, edge cases: `docs/`, per this file. Keep README translations and links in step.
 
 ## Handling & Exceptions
 - Detail means: configuration keys and defaults, flags and exit codes, file formats, edge cases, security guarantees and known limits, troubleshooting, internal mechanics. A key guarantee or limit (e.g. local-only binding) keeps a one-line README summary.
