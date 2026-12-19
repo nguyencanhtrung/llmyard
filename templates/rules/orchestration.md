@@ -1,4 +1,4 @@
-# Multi-Agent Orchestration (Coder via agy-fleet / Reviewer)
+# Multi-Agent Orchestration (Coder via agy-fleet / Reviewer via Claude Code)
 
 ## Must
 - Orchestrating, cleaning a coder worktree or editing this rule: read this file in full first. Coder and reviewer never commit, push or write to GitHub.
@@ -7,8 +7,8 @@
 
 ## Roles
 - **Orchestrator:** the host session that runs the issue, whichever provider it uses; the coder and the reviewer are never the orchestrator, even if they load this rule. It only plans, writes briefs and the context file, runs `agy-fleet` and reads verdicts (report files without following links). Only it does Git writes (commits, pushes, PRs, issue comments — each within the owner's authorization) and writes `CONTEXT.md`, handoffs or other `llmyard` state.
-- **Coder:** `agy` in an `agy-fleet` slot, model `gemini-4-hydrogen-medium` (higher tier only with owner approval), unattended with `--dangerously-skip-permissions`, only inside a slot and only once this yard's owner has approved it (record it with `llmyard decide`). It runs repo checks itself and may install tools user-local (no sudo).
-- **Reviewer:** the fresh process `agy-fleet review` starts (default Claude Opus 5.5, effort high), never the orchestrator's own session. `[reviewer] argv` in `fleet.toml` changes only with owner approval and must keep `--permission-mode dontAsk --allowedTools "Read Grep Glob" --no-session-persistence --output-format json`.
+- **Coder:** `agy` in an `agy-fleet` slot, model `gemini-helium-medium` (higher tier only with owner approval), unattended with `--dangerously-skip-permissions`, only inside a slot and only once this yard's owner has approved it (record it with `llmyard decide`). It runs repo checks itself and may install tools user-local (no sudo).
+- **Reviewer:** a fresh Claude Code process (`claude -p`, default Opus 5.5, effort high) on the host: never `agy`, never inside a slot, never the orchestrator's own session. `agy-fleet review` only launches it and records the verdict. `[reviewer] argv` in `fleet.toml` changes only with owner approval and must keep `--permission-mode dontAsk --allowedTools "Read Grep Glob" --output-format json`, without `--no-session-persistence` (usage tools read the transcript).
 - Scope disputes: the orchestrator decides; a finding for another issue becomes a comment there (owner authorization).
 - Accounts: only the owner's own licensed accounts; no pooling around per-account limits; never copy or rotate tokens.
 
@@ -43,7 +43,7 @@
 - One background round per slot; isolate or serialize host ports, databases and shared caches; keep reports and telemetry outside the checkout and outside `llmyard` state.
 
 ## Reference
-- **R1:** `agy-fleet round <slot> --issue <id> --worktree <wt> --brief <file> --reports <dir> --timeout 3600 -- --model gemini-4-hydrogen-medium --dangerously-skip-permissions` (`--fresh` for a new conversation when context exceeds ~60% or R1 asks for it).
+- **R1:** `agy-fleet round <slot> --issue <id> --worktree <wt> --brief <file> --reports <dir> --timeout 3600 -- --model gemini-helium-medium --dangerously-skip-permissions` (`--fresh` for a new conversation when context exceeds ~60% or R1 asks for it).
 - **R2:** `agy-fleet review --issue <id> --worktree <wt> --reports <dir> --context <file>` (add `--final` at C1). Exit 0 PASS, 1 FAIL, 2 tool error, 3 STOP, 130 interrupted.
 - Requires `agy-fleet` (https://github.com/nguyencanhtrung/agy-fleet) on `PATH`. Report files, stop rules and `verify` guarantees/known limits: its `docs/orchestrated-rounds.md` and `docs/security.md`.
 
